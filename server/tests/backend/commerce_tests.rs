@@ -827,3 +827,76 @@ async fn configuration_policies(
     println!("Verified native configuration ownership, delegation/revocation, limits, immutable snapshots, stale review denial, audited rollback and cross-tenant isolation");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "Loopback TypeDB only; synthetic staff, buyer and public checkout records"]
+async fn staff_customer_and_public_checkout_boundaries() -> Result<()> {
+    let driver = Arc::new(server::recovery::local_driver().await?);
+    let db = format!("business_backend_test_{}", uuid::Uuid::new_v4().simple());
+    database::install(&driver, &db).await?;
+    let state = Arc::new(TypeDBState {
+        driver: driver.clone(),
+        database: db.clone(),
+    });
+    let result = async {
+        let write_tx = driver.transaction(&db, TransactionType::Write).await?;
+        write_tx.query(format!(r#"insert
+$s isa tenant,has tenant_id 'seller',has name 'Seller',has status 'active',has revision 'initial';
+$b isa tenant,has tenant_id 'buyer',has name 'Buyer',has status 'active',has revision 'initial';
+$x isa tenant,has tenant_id 'other',has name 'Other',has status 'active',has revision 'initial';
+$u isa person,has identity_id 'seller-owner',has name 'Seller',has status 'active';
+$v isa person,has identity_id 'buyer-owner',has name 'Buyer',has status 'active';
+(tenant:$s,member:$u) isa membership,has membership_role 'owner',has start_at 2020-01-01T00:00:00;
+(tenant:$b,member:$v) isa membership,has membership_role 'owner',has start_at 2020-01-01T00:00:00;
+$fact isa commerce_plugin,has cx_id 'provider-fact',has cx_plugin 'test',has cx_enabled true,has cx_verified {},has cx_supported_currency 'USD';
+(merchant:$s,plugin:$fact) isa commerce_plugin_owner;
+$pricing isa commerce_pricing,has cx_id 'terms',has name 'Terms',has cx_created {},has cx_tax_bp 0,has cx_discount_bp 0,has cx_shipping 0,has cx_enabled true,has cx_currency 'USD',has cx_instalments false,has cx_limit 2,has cx_deposit_bp 0,has cx_plan_period 'month',has cx_plugin 'test',has cx_public false;
+(merchant:$s,pricing:$pricing) isa commerce_pricing_owner;"#, server::clock::native_utc(),server::clock::native_utc())).await?;
+        for (account, buyer) in [("own", "buyer"), ("foreign", "other")] {
+            write_tx.query(format!(r#"match $s isa tenant,has tenant_id 'seller';$b isa tenant,has tenant_id '{buyer}';
+insert $c isa bill_customer,has bill_key '{account}',has name 'Customer',has bill_email '{account}@example.invalid',has bill_policy 'customer',has bill_choice 'manual',has bill_provider '',has bill_bindings '{{}}',has bill_method_plugin '',has bill_payment_method '',has bill_consent '',has bill_revision 'initial';
+(merchant:$s,buyer:$b,customer:$c) isa bill_account;
+$p isa bill_plan,has bill_key 'plan-{account}',has name 'Plan',has bill_amount 100,has bill_due_days 1,has bill_anchor 1,has bill_next 1,has bill_sequence 1,has bill_interval 'once',has bill_status 'finished';
+(customer:$c,plan:$p) isa bill_plan_owner;
+$i isa bill_invoice,has bill_key 'invoice-{account}',has name 'Invoice',has bill_amount 100,has bill_anchor 1,has bill_next 1,has bill_sequence 0,has bill_choice 'manual',has bill_provider 'test',has bill_status 'open',has bill_external_id 'external-{account}',has bill_url 'https://payment.example',has bill_updated 1,has bill_revision 'initial';
+(plan:$p,invoice:$i) isa bill_invoice_owner;"#)).await?;
+        }
+        write_tx.query("match $m isa tenant,has tenant_id 'seller';$p isa person,has identity_id 'buyer-owner';$c isa bill_customer,has bill_key 'own';insert (merchant:$m,person:$p,customer:$c) isa commerce_shopper,has cx_id 'shopper';").await?;
+        write_tx.commit().await?;
+        let adapter = SchemaPolicyAdapter::new(state.clone());
+        let seller = AuthenticatedScope::new("seller", "seller-owner")?;
+        let buyer = AuthenticatedScope::new("buyer", "buyer-owner")?;
+        for (scope, staff, count) in [(&seller, true, 2), (&buyer, false, 1)] {
+            let profile = adapter.read(scope,json!({"query":"match let $staff=request_billing_management();fetch {'staff':$staff};"})).await?;
+            assert_eq!(profile["ok"]["answers"][0]["data"]["staff"], staff);
+            let invoices = adapter.read(scope,json!({"query":"match $i isa bill_invoice;fetch {'id':$i.bill_key};"})).await?;
+            let invoices=invoices["ok"]["answers"].as_array().context("Expected invoice rows")?;
+            assert_eq!(invoices.len(),count);
+            if !staff {
+                assert_eq!(invoices[0]["data"]["id"],"invoice-own");
+            }
+        }
+        write(&adapter,&seller,offer("seller-offer","product",100,100,100,"once")).await?;
+        let buyer_offer=offer("buyer-offer","product",100,100,100,"once").replace("tenant_id \"seller\"","tenant_id \"buyer\"");
+        ensure!(write(&adapter,&buyer,buyer_offer).await.is_err(),"Buyer published an offer in a buyer workspace");
+        let public_state=||format!("match $t isa tenant,has tenant_id 'seller';$p isa commerce_pricing,has cx_id 'terms';$c isa bill_customer,has bill_key 'own';let $open=cx_shop_open($t,{now});let $allowed=cx_customer_pricing($c,$p,$t,{now});fetch {{'open':$open,'allowed':$allowed}};",now=server::clock::native_utc());
+        for (change, open) in [("",false),("has cx_public true",true),("has cx_enabled false",false)] {
+            if !change.is_empty() {
+                let tx=driver.transaction(&db,TransactionType::Write).await?;
+                tx.query(format!("match $p isa commerce_pricing,has cx_id 'terms';update $p {change};")).await?;
+                tx.commit().await?;
+            }
+            let tx=driver.transaction(&db,TransactionType::Read).await?;
+            let rows=database::documents(&tx,&public_state()).await?;
+            tx.close().await?;
+            assert_eq!(rows[0],json!({"open":open,"allowed":open}));
+            let catalogue=adapter.read(&buyer,json!({"query":"match $o isa commerce_offer;fetch {'id':$o.cx_id};"})).await?;
+            let prices=adapter.read(&buyer,json!({"query":"match $p isa commerce_pricing;fetch {'id':$p.cx_id};"})).await?;
+            assert_eq!(catalogue["ok"]["answers"].as_array().context("Expected catalogue rows")?.len(),usize::from(open));
+            assert_eq!(prices["ok"]["answers"].as_array().context("Expected pricing rows")?.len(),usize::from(open));
+        }
+        Ok(())
+    }.await;
+    driver.databases().get(&db).await?.delete().await?;
+    result
+}

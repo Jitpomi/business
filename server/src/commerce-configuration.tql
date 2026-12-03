@@ -25,6 +25,7 @@ commerce_configuration plays commerce_configuration_snapshot:configuration;
 
 fun cfg_manage($tenant:string,$actor:string,$now:datetime,$t:tenant)->boolean:
   match let $scoped=scope_tenant($tenant,$actor,$now,$t);$scoped==true;
+    let $merchant=bill_merchant_workspace($t);$merchant==true;
     {$i isa identity,has identity_id == $actor;let $owner=role_at_least($i,$t,"owner",$now);$owner==true;}
     or {$i isa identity,has identity_id == $actor;(tenant:$t,resource:$r) isa resource_ownership;$r has resource_id "checkout-configuration";let $grant=is_permitted($i,$t,$r,"write",$now);$grant==true;};
   return check;

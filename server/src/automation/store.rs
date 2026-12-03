@@ -183,7 +183,7 @@ impl Store {
         connection: &Record,
     ) -> Result<Record> {
         let now = crate::clock::native_utc();
-        let guard=format!("$u isa identity,has identity_id {};let $allowed=role_at_least($u,$t,\"owner\",{now});$allowed==true;$bound isa automation_record,has auto_tenant {},has auto_key {},has auto_revision {},has auto_status \"enabled\",has auto_enabled true,has auto_verified true;",q(actor),q(&self.tenant),q(&connection.key),q(&connection.revision));
+        let guard=format!("$u isa identity,has identity_id {};let $allowed=bill_manage_workspace($u,$t,{now});$allowed==true;$bound isa automation_record,has auto_tenant {},has auto_key {},has auto_revision {},has auto_status \"enabled\",has auto_enabled true,has auto_verified true;",q(actor),q(&self.tenant),q(&connection.key),q(&connection.revision));
         self.cas_guarded(old, value, status, when, &guard).await
     }
     pub(crate) async fn cas_guarded(
@@ -333,7 +333,7 @@ impl Store {
     }
     pub async fn owner(&self, actor: &str) -> Result<()> {
         let now = crate::clock::native_utc();
-        let rows=storage::read(&self.state,&format!("{} $u isa identity,has identity_id {};let $allowed=role_at_least($u,$t,\"owner\",{now});$allowed==true;fetch {{'id':$u.identity_id}};",self.prefix(),q(actor))).await?;
+        let rows=storage::read(&self.state,&format!("{} $u isa identity,has identity_id {};let $allowed=bill_manage_workspace($u,$t,{now});$allowed==true;fetch {{'id':$u.identity_id}};",self.prefix(),q(actor))).await?;
         ensure!(
             rows.len() == 1,
             dog_core::DogError::forbidden("Tenant owner permission required").into_anyhow()

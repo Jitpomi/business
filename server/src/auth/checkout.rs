@@ -7,6 +7,17 @@ fn q(s: &str) -> String {
     serde_json::to_string(s).unwrap()
 }
 impl PluginAuthentication {
+    pub(crate) async fn checkout_availability(&self, input: &Value) -> Result<Value> {
+        let merchant =
+            crate::billing::billing_schema::id(input["merchant_id"].as_str().unwrap_or(""))?;
+        let now = crate::clock::native_utc();
+        let rows = storage::read(&self.state, &format!(
+            "match $t isa tenant,has tenant_id {};let $open=cx_shop_open($t,{now});$open==true;fetch {{'open':$open}};",
+            q(&merchant)
+        )).await?;
+        Ok(serde_json::json!({"open": !rows.is_empty()}))
+    }
+
     pub(crate) async fn checkout_enrolment(&self, input: &Value) -> Result<Value> {
         let merchant =
             crate::billing::billing_schema::id(input["merchant_id"].as_str().unwrap_or(""))?;
@@ -48,7 +59,8 @@ impl PluginAuthentication {
             Sha256::digest(format!("{merchant}:{person}").as_bytes())
         );
         let lookup = || {
-            format!("match $t isa tenant,has tenant_id {}; $link isa external_identity,has auth_binding_key {},links(identity:$person);$person isa person;$s isa commerce_shopper,links(merchant:$t,person:$person,customer:$c); (buyer:$b,customer:$c) isa bill_account;let $allowed=bill_buyer($person,$b,$c,{});$allowed==true;fetch {{'tenant_id':$b.tenant_id,'customer_id':$c.bill_key}};",q(&merchant),q(&binding),crate::clock::native_utc())
+            let now = crate::clock::native_utc();
+            format!("match $t isa tenant,has tenant_id {}; $link isa external_identity,has auth_binding_key {},links(identity:$person);$person isa person;$s isa commerce_shopper,links(merchant:$t,person:$person,customer:$c); (buyer:$b,customer:$c) isa bill_account;let $allowed=cx_self_enrolment($t,$person,{now});$allowed==true;let $buyer_allowed=bill_buyer($person,$b,$c,{now});$buyer_allowed==true;fetch {{'tenant_id':$b.tenant_id,'customer_id':$c.bill_key}};",q(&merchant),q(&binding))
         };
         if let Some(existing) = storage::read(&self.state, &lookup()).await?.first() {
             return Ok(existing.clone());

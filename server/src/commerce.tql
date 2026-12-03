@@ -50,13 +50,18 @@ commerce_offer plays commerce_line:offer;
 
 fun cx_owner($tenant:string,$actor:string,$now:datetime,$t:tenant)->boolean:
   match $t has tenant_id == $tenant;$i isa identity,has identity_id == $actor;
-    let $allowed_1=role_at_least($i,$t,"owner",$now);$allowed_1==true;
+    let $allowed_1=bill_manage_workspace($i,$t,$now);$allowed_1==true;
   return check;
+fun cx_catalogue_buyers($tenant:string,$actor:string,$now:datetime,$t:tenant)->{bill_customer}:
+  match (merchant:$t,customer:$c) isa bill_account;
+    $b isa tenant,has tenant_id == $tenant;$i isa identity,has identity_id == $actor;
+    let $allowed=bill_buyer($i,$b,$c,$now);$allowed==true;
+    {not {(customer:$c) isa commerce_shopper;};}
+    or {let $open=cx_shop_open($t,$now);$open==true;};
+  return {$c};
 fun cx_catalogue_reader($tenant:string,$actor:string,$now:datetime,$t:tenant)->boolean:
-  match {let $allowed_1=cx_owner($tenant,$actor,$now,$t);$allowed_1==true;}
-    or {(merchant:$t,customer:$c) isa bill_account;
-      $b isa tenant,has tenant_id == $tenant;$i isa identity,has identity_id == $actor;
-      let $allowed_2=bill_buyer($i,$b,$c,$now);$allowed_2==true;};
+  match {let $allowed=cx_owner($tenant,$actor,$now,$t);$allowed==true;}
+    or {let $c in cx_catalogue_buyers($tenant,$actor,$now,$t);};
   return check;
 fun scope_commerce_offer($tenant:string,$actor:string,$now:datetime,$o:commerce_offer)->boolean:
   match (merchant:$t,offer:$o) isa commerce_catalogue;
@@ -82,7 +87,7 @@ fun create_commerce_catalogue($tenant:string,$actor:string,$now:datetime,$link:c
 fun scope_commerce_pricing($tenant:string,$actor:string,$now:datetime,$p:commerce_pricing)->boolean:
   match (merchant:$t,pricing:$p) isa commerce_pricing_owner;
     {let $allowed_1=cx_owner($tenant,$actor,$now,$t);$allowed_1==true;}
-    or {$p has cx_enabled true;let $allowed_2=cx_catalogue_reader($tenant,$actor,$now,$t);$allowed_2==true;}
+    or {$p has cx_enabled true;let $c in cx_catalogue_buyers($tenant,$actor,$now,$t);let $allowed_2=cx_customer_pricing($c,$p,$t,$now);$allowed_2==true;}
     or {(order:$order,pricing:$p) isa commerce_order_owner;let $allowed_3=scope_commerce_order($tenant,$actor,$now,$order);$allowed_3==true;};
   return check;
 fun create_commerce_pricing($tenant:string,$actor:string,$now:datetime,$p:commerce_pricing)->boolean:
@@ -131,11 +136,17 @@ fun cx_line_valid($o:commerce_order,$line:commerce_line)->boolean:
     {$kind=="donation";$q==1;} or {$kind!="donation";$unit==$fixed;};
     {$mode=="instalments";$period=="once";} or {$mode!="instalments";$period==$interval;};
   return check;
+fun cx_customer_pricing($c:bill_customer,$p:commerce_pricing,$merchant:tenant,$now:datetime)->boolean:
+  match {not {(customer:$c) isa commerce_shopper;};}
+    or {$p has cx_public true;let $open=cx_shop_open($merchant,$now);$open==true;};
+  return check;
+
 fun cx_order_terms_valid($tenant:string,$actor:string,$now:datetime,$o:commerce_order)->boolean:
   match $o has cx_mode $mode,has cx_interval $period,has cx_count $count,has cx_deposit $deposit;
     (customer:$c,pricing:$p,order:$o) isa commerce_order_owner;
     $p has cx_enabled true;let $currency=cx_pricing_currency($p);$o has cx_currency == $currency;(merchant:$merchant,pricing:$p) isa commerce_pricing_owner;
     (merchant:$merchant,customer:$c) isa bill_account;
+    let $public_allowed=cx_customer_pricing($c,$p,$merchant,$now);$public_allowed==true;
     $t isa tenant,has tenant_id == $tenant;$i isa identity,has identity_id == $actor;
     let $buyer=bill_buyer($i,$t,$c,$now);$buyer==true;
     $o has cx_lines $expected_lines;let $lines=cx_line_count($o);$lines==$expected_lines;
@@ -253,6 +264,7 @@ fun create_commerce_signatory($tenant:string,$actor:string,$now:datetime,$link:c
     $t isa tenant,has tenant_id == $tenant;let $buyer=bill_buyer($person,$t,$c,$now);$buyer==true;
     $pricing has cx_enabled true;not {(order:$o,offer:$withdrawn) isa commerce_line;$withdrawn has cx_enabled false;};
     (merchant:$merchant,customer:$c) isa bill_account;
+    let $public_allowed=cx_customer_pricing($c,$pricing,$merchant,$now);$public_allowed==true;
     $pricing has cx_plugin $selected;let $plugin=$selected;let $ready=cx_plugin_ready($merchant,$plugin,$now);$ready==true;
     $o has cx_currency $currency_attr;let $currency=$currency_attr;let $supported=cx_plugin_currency($merchant,$plugin,$currency,$now);$supported==true;
   return check;

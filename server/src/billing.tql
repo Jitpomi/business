@@ -63,6 +63,23 @@ bill_customer plays bill_consent_owner:customer;
 identity plays bill_consent_owner:actor;
 bill_consent_evidence plays bill_consent_owner:evidence @card(1);
 
+# A buyer workspace created for an invoice is not a merchant workspace.
+# Existing companies that both buy and sell retain their merchant access.
+fun bill_merchant_workspace($t:tenant)->boolean:
+  match {not {(buyer:$t) isa bill_account;};}
+    or {(merchant:$t) isa bill_account;};
+  return check;
+
+fun bill_manage_workspace($i:identity,$t:tenant,$now:datetime)->boolean:
+  match let $owner=role_at_least($i,$t,"owner",$now);$owner==true;
+    let $merchant=bill_merchant_workspace($t);$merchant==true;
+  return check;
+
+fun request_billing_management($tenant:string,$actor:string,$now:datetime)->boolean @meta("dog.security.context","true"):
+  match $t isa tenant;let $scoped=scope_tenant($tenant,$actor,$now,$t);$scoped==true;
+    $i isa identity,has identity_id == $actor;let $allowed=bill_manage_workspace($i,$t,$now);
+  return first $allowed;
+
 fun bill_seller($i: identity, $t: tenant, $c: bill_customer, $now: datetime) -> boolean:
   match (merchant:$t,customer:$c) isa bill_account;
     let $ok=role_at_least($i,$t,"owner",$now); $ok==true;
@@ -298,6 +315,8 @@ fun create_bill_customer($tenant: string,$actor: string,$now: datetime,$c: bill_
   match $t isa tenant,has tenant_id == $tenant; $i isa identity,has identity_id == $actor;
     let $owner=role_at_least($i,$t,"owner",$now); $owner==true;
     (merchant:$t,buyer:$b,customer:$c) isa bill_account;
+    {not {(buyer:$t) isa bill_account;};}
+    or {(merchant:$t,customer:$existing) isa bill_account;not {$existing is $c;};};
     $b has status "active"; not {(tenant:$b) isa membership;};
     $c has bill_policy "customer",has bill_choice "manual",has bill_bindings "{}",
       has bill_method_plugin "",has bill_payment_method "",has bill_consent "",has bill_revision $rev;
