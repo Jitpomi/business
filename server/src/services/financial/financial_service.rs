@@ -59,6 +59,31 @@ impl DogService<Value, BusinessParams> for FinancialService {
         if action == "checkout_options" {
             return Ok(json!({"plugins":e.attest_checkout_plugins().await?}));
         }
+        if action == "reconcile_invoice" {
+            let id = crate::billing::billing_schema::id(field(&data, "invoice_id")?)?;
+            let rows = e
+                .read(format!(
+                    "{} fetch {{'status':$i.bill_status,'external':$i.bill_external_id}};",
+                    e.invoice_match(&id)?
+                ))
+                .await?;
+            let row = rows
+                .first()
+                .ok_or_else(|| DogError::not_found("Invoice not found").into_anyhow())?;
+            if matches!(
+                row["status"].as_str(),
+                Some("open" | "processing" | "attention")
+            ) && row["external"].as_str().is_some_and(|id| !id.is_empty())
+            {
+                tokio::time::timeout(std::time::Duration::from_secs(12), e.reconcile(&id))
+                    .await
+                    .map_err(|_| {
+                        DogError::bad_gateway("Payment confirmation is temporarily unavailable")
+                            .into_anyhow()
+                    })??;
+            }
+            return Ok(json!({"checked":true}));
+        }
         if action == "payment_form" {
             let id = crate::billing::billing_schema::id(field(&data, "invoice_id")?)?;
             let origin = data

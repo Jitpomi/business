@@ -295,10 +295,8 @@ async fn checkout_gateway_scenario(scenario: Scenario) -> Result<()> {
    std::fs::write(&config_file,serde_json::to_vec(&config)?)?;
    bridge(&config_file,"invoice-open").await?;
    let external=bank.base.invoices.lock().unwrap().iter().find(|(_,v)|v.invoice_id==id).map(|(k,_)|k.clone()).context("Sandbox provider invoice")?;
-   let mut observation=bank.base.observe_invoice(&external).await?;
    for (status,phase) in [(InvoiceState::Processing,"invoice-processing"),(InvoiceState::Paid,"invoice-paid")]{
-    observation.state=status;
-    attester.apply_observation(id,"bank",&observation).await?;
+    bank.base.invoices.lock().unwrap().get_mut(&external).context("Sandbox provider invoice")?.state=status;
     bridge(&config_file,phase).await?;
    }
    return Ok(());

@@ -60,6 +60,11 @@ impl BillingAccess {
         actor: &str,
         data: &Value,
     ) -> Result<Engine> {
+        let kind = if data["action"] == "reconcile_invoice" {
+            "buyer"
+        } else {
+            "reader"
+        };
         let selector = if let Some(id) = data["invoice_id"].as_str() {
             format!("(customer:$c,plan:$p) isa bill_plan_owner;(plan:$p,invoice:$i) isa bill_invoice_owner;$i has bill_key {};",quoted(&crate::billing::billing_schema::id(id)?))
         } else {
@@ -73,13 +78,13 @@ impl BillingAccess {
         };
         // Resolve credentials only for the merchant selected by native access,
         // never for the viewer before authorization or twice for a seller.
-        let rows=crate::storage::read(&self.state,&format!("match $viewer isa person,has identity_id {};$scope isa tenant,has tenant_id {};$merchant isa tenant;$c isa bill_customer;(merchant:$merchant,customer:$c) isa bill_account;{selector}let $allowed=bill_reader($viewer,$scope,$c,{});$allowed==true;select $merchant,$c;distinct;fetch {{'merchant':$merchant.tenant_id,'customer':$c.bill_key}};",quoted(actor),quoted(&ctx.tenant_id.0),now())).await?;
+        let rows=crate::storage::read(&self.state,&format!("match $viewer isa person,has identity_id {};$scope isa tenant,has tenant_id {};$merchant isa tenant;$c isa bill_customer;(merchant:$merchant,customer:$c) isa bill_account;{selector}let $allowed=bill_{kind}($viewer,$scope,$c,{});$allowed==true;select $merchant,$c;distinct;fetch {{'merchant':$merchant.tenant_id,'customer':$c.bill_key}};",quoted(actor),quoted(&ctx.tenant_id.0),now())).await?;
         if rows.len() != 1 {
             return Err(DogError::forbidden("Billing account unavailable").into_anyhow());
         }
         let customer = field(&rows[0], "customer")?;
         let engine = self.engine(field(&rows[0], "merchant")?).await?;
-        Ok(engine.with_permission(Self::permission(ctx, actor, customer, "reader")?))
+        Ok(engine.with_permission(Self::permission(ctx, actor, customer, kind)?))
     }
     pub(crate) fn permission(
         ctx: &TenantContext,
