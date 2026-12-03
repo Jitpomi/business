@@ -196,7 +196,15 @@ impl Engine {
         );
         // The native model is the sole authority; Rust only decodes its decision.
         let mode: Mode = serde_json::from_value(row["mode"].clone())?;
-        let plugin_id = string(row, "checkout_plugin")?.to_owned();
+        let selected = string(row, "checkout_plugin")?;
+        let plugin_id = if selected.is_empty() && row["commerce"] == false && mode == Mode::Manual {
+            self.runtime.default_financial.clone().ok_or_else(|| {
+                dog_core::DogError::conflict("This company has no default payment provider.")
+                    .into_anyhow()
+            })?
+        } else {
+            selected.to_owned()
+        };
         let plugin = self.runtime.financial(&plugin_id)?;
         plugin.ready()?;
         ensure!(
