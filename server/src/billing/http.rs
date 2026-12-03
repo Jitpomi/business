@@ -55,6 +55,15 @@ async fn webhook(
                     .apply_observation(&observation.invoice_id, &plugin_id, &observation)
                     .await
                     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                if plugin.brand() == Some("stripe")
+                    && observation.state == crate::finance::InvoiceState::Paid
+                {
+                    state
+                        .engine
+                        .notify_confirmed_receipt(&observation.invoice_id)
+                        .await
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                }
             }
         }
         Ok::<_, StatusCode>(Json(json!({"received":true})))
@@ -188,7 +197,14 @@ impl ManagedIngress {
         destination
             .reconcile(&invoice)
             .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if observation.state == crate::finance::InvoiceState::Paid {
+            destination
+                .notify_confirmed_receipt(&invoice)
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        }
+        Ok(())
     }
 
     async fn tenant(&self, id: &str) -> Result<Ingress, StatusCode> {

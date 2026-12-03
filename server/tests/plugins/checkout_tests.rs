@@ -330,6 +330,8 @@ async fn checkout_gateway_scenario(scenario: Scenario) -> Result<()> {
     let response=webhook.clone().oneshot(Request::post("/webhooks/stripe").header("x-fixture-signature",signature).body(Body::from(external.clone()))?).await?;
     ensure!(response.status().as_u16()==expected,"Unexpected webhook response");
     ensure!(attester.read(status_query.clone()).await?[0]["status"]==stored,"Unexpected persisted settlement");
+    let deliveries=mail.calls.lock().unwrap().get(&format!("{id}-receipt")).copied().unwrap_or(0);
+    ensure!(deliveries==usize::from(stored=="paid"),"Webhook omitted or duplicated the receipt");
    }
    bridge(&config_file,"invoice-paid").await?;
    return Ok(());

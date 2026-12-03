@@ -6,6 +6,15 @@ use super::{
 use anyhow::{ensure, Result};
 impl Engine {
     pub async fn notify_invoice(&self, id: &str) -> Result<usize> {
+        self.send_invoice_notice(id, false).await
+    }
+
+    /// Called after a verified provider observation is persisted by the webhook.
+    pub(super) async fn notify_confirmed_receipt(&self, id: &str) -> Result<usize> {
+        self.send_invoice_notice(id, true).await
+    }
+
+    async fn send_invoice_notice(&self, id: &str, receipt_only: bool) -> Result<usize> {
         if self.runtime.notification.is_none() {
             return Ok(0);
         }
@@ -14,7 +23,9 @@ impl Engine {
             return Ok(0);
         }
         // Fresh provider state avoids reminders based only on an old local observation.
-        self.reconcile(id).await?;
+        if !receipt_only {
+            self.reconcile(id).await?;
+        }
         let now = crate::clock::unix_seconds();
         let interval = self.runtime.reminder_days;
         let rows=self.read(format!(r#"{} let $kind,$bucket=cfg_notice_decision($i,{now},{interval});fetch {{"email":$c.bill_email,"description":$i.name,"amount":$i.bill_amount,"currency":bill_invoice_currency($i),"due":$i.bill_next,"status":$i.bill_status,"url":$i.bill_url,"kind":$kind,"bucket":$bucket}};"#,self.invoice_match(id)?)).await?;
@@ -24,6 +35,9 @@ impl Engine {
         ensure!(rows.len() == 1, "Ambiguous invoice notice");
         let due = number(row, "due")?;
         let category = string(row, "kind")?;
+        if receipt_only && category != "receipt" {
+            return Ok(0);
+        }
         let bucket = number(row, "bucket")?;
         let kind = if category == "reminder" {
             format!("reminder-{bucket}")
@@ -36,7 +50,12 @@ impl Engine {
             return Ok(0);
         }
         let recipient = string(row, "email")?;
-        self.runtime.validate_delivery(recipient)?;
+        if let Err(error) = self.runtime.validate_delivery(recipient) {
+            if receipt_only && self.runtime.sandbox {
+                return Ok(0);
+            }
+            return Err(error);
+        }
         let amount =
             crate::finance::display_money(string(row, "currency")?, number(row, "amount")?)?;
         let description = string(row, "description")?;
