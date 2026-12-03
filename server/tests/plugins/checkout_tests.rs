@@ -206,11 +206,18 @@ async fn mixed_checkout_gateway_queue_payment_and_refund_recovery() -> Result<()
 async fn inline_checkout_gateway_authorization() -> Result<()> {
     checkout_gateway_scenario(Scenario::Inline).await
 }
+#[tokio::test]
+#[ignore = "Loopback TypeDB and synthetic sandbox provider; no real credentials or payments"]
+async fn existing_invoice_payment_actor_tracks_native_settlement() -> Result<()> {
+    ensure!(std::env::var("BUSINESS_TEST_LOCAL_ONLY").as_deref() == Ok("true"));
+    checkout_gateway_scenario(Scenario::Invoice).await
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Scenario {
     Full,
     Mixed,
     Inline,
+    Invoice,
 }
 async fn checkout_gateway_scenario(scenario: Scenario) -> Result<()> {
     let _environment = environment::Environment::capture(&[
@@ -276,6 +283,25 @@ async fn checkout_gateway_scenario(scenario: Scenario) -> Result<()> {
   struct Listener(tokio::task::JoinHandle<()>);impl Drop for Listener{fn drop(&mut self){self.0.abort();}}let _listener=Listener(server);
   let directory=tempfile::tempdir()?;let config_file=directory.path().join("checkout.json");
   std::fs::write(&config_file,serde_json::to_vec(&json!({"currency":std::env::var("CHECKOUT_TEST_CURRENCY").unwrap_or("USD".into()),"base":base,"merchant":merchant,"customer":customer,"seller":{"email":"seller@checkout.example.invalid"},"buyer":{"email":"buyer@checkout.example.invalid"},"outsider":{"email":"outsider@checkout.example.invalid"}}))?)?;
+  if scenario==Scenario::Invoice{
+   bridge(&config_file,"invoice-prepare").await?;
+   attester.enqueue_due(server::clock::unix_seconds()).await?;
+   let invoice=attester.read(format!("{} (merchant:$t,customer:$c) isa bill_account;(customer:$c,plan:$p) isa bill_plan_owner;(plan:$p,invoice:$i) isa bill_invoice_owner;fetch {{'id':$i.bill_key}};",attester.prefix())).await?;
+   let id=invoice.first().and_then(|row|row["id"].as_str()).context("Queued sandbox invoice")?;
+   attester.issue(id).await?;
+   let mut config:Value=serde_json::from_slice(&std::fs::read(&config_file)?)?;
+   config["invoice"]=json!(id);
+   std::fs::write(&config_file,serde_json::to_vec(&config)?)?;
+   bridge(&config_file,"invoice-open").await?;
+   let external=bank.base.invoices.lock().unwrap().iter().find(|(_,v)|v.invoice_id==id).map(|(k,_)|k.clone()).context("Sandbox provider invoice")?;
+   let mut observation=bank.base.observe_invoice(&external).await?;
+   for (status,phase) in [(InvoiceState::Processing,"invoice-processing"),(InvoiceState::Paid,"invoice-paid")]{
+    observation.state=status;
+    attester.apply_observation(id,"bank",&observation).await?;
+    bridge(&config_file,phase).await?;
+   }
+   return Ok(());
+  }
   let worker=server::background::spawn_all((*template).clone());
   if scenario==Scenario::Mixed {worker.shutdown().await?;bridge(&config_file,"mixed-prepare").await?;return exercise_mixed_gateway(&config_file,&template,&bank,&mail).await;}
   let test=async{
