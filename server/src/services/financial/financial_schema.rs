@@ -9,6 +9,7 @@ pub fn action(data: &Value) -> Result<&str> {
             "checkout_configuration"
                 | "payment_form"
                 | "reconcile_invoice"
+                | "submit_refund"
                 | "checkout_options"
                 | "history"
                 | "payment_methods"

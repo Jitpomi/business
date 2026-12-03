@@ -353,8 +353,8 @@ async fn checkout_gateway_scenario(scenario: Scenario) -> Result<()> {
    let scope=attester.invoice_match(id)?;
    let owners=attester.read(format!(r#"{scope} (tenant:$t,member:$owner) isa membership,has membership_role "owner";fetch {{"owner":$owner.identity_id}};"#)).await?;
    let owner=owners[0]["owner"].as_str().context("Sandbox seller")?;
-   attester.write(format!(r#"{scope} $owner isa person,has identity_id "{owner}";select $t,$i,$owner;insert $r isa commerce_refund,has cx_id "{refund}",has cx_created {created},has cx_amount 100,has cx_refund_status "processing",has cx_busy "{id}:refund";(invoice:$i,request:$r,actor:$owner) isa commerce_refund_owner;fetch {{"id":$r.cx_id}};"#)).await?;
-   ensure!(bank.refund(&external,&refund,100).await.is_err(),"Fixture did not simulate a lost acknowledgement");
+   attester.write(format!(r#"{scope} $owner isa person,has identity_id "{owner}";select $t,$i,$owner;insert $r isa commerce_refund,has cx_id "{refund}",has cx_created {created},has cx_amount 50,has cx_refund_status "processing",has cx_busy "{id}:refund";(invoice:$i,request:$r,actor:$owner) isa commerce_refund_owner;fetch {{"id":$r.cx_id}};"#)).await?;
+   ensure!(bank.refund(&external,&refund,50).await.is_err(),"Fixture did not simulate a lost acknowledgement");
    let confirmed=bank.find_refund(&external,&refund).await?.context("Sandbox provider refund")?;
    let event=json!({"invoice":id,"refund":refund,"external":confirmed.external_id}).to_string();
    for (signature,expected,stored) in [("invalid",401,"processing"),("accepted",200,"succeeded"),("accepted",200,"succeeded")] {
@@ -367,6 +367,8 @@ async fn checkout_gateway_scenario(scenario: Scenario) -> Result<()> {
     ensure!(receipts==usize::from(stored=="succeeded"),"Refund webhook omitted or duplicated the receipt");
    }
 
+   bridge(&config_file,"invoice-submit-refund").await?;
+   ensure!(bank.submissions.load(Ordering::SeqCst)==2,"Staff submission did not execute exactly one additional refund");
    return Ok(());
   }
   let worker=server::background::spawn_all((*template).clone());

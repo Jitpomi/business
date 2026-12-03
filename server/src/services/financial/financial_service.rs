@@ -59,6 +59,11 @@ impl DogService<Value, BusinessParams> for FinancialService {
         if action == "checkout_options" {
             return Ok(json!({"plugins":e.attest_checkout_plugins().await?}));
         }
+        if action == "submit_refund" {
+            let invoice = crate::billing::billing_schema::id(field(&data, "invoice_id")?)?;
+            let request = crate::billing::billing_schema::id(field(&data, "request_id")?)?;
+            return e.submit_refund(&invoice, &request).await;
+        }
         if action == "reconcile_invoice" {
             let id = crate::billing::billing_schema::id(field(&data, "invoice_id")?)?;
             let rows = e

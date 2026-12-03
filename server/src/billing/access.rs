@@ -60,10 +60,10 @@ impl BillingAccess {
         actor: &str,
         data: &Value,
     ) -> Result<Engine> {
-        let kind = if data["action"] == "reconcile_invoice" {
-            "buyer"
-        } else {
-            "reader"
+        let kind = match data["action"].as_str() {
+            Some("reconcile_invoice") => "buyer",
+            Some("submit_refund") => "seller",
+            _ => "reader",
         };
         let selector = if let Some(id) = data["invoice_id"].as_str() {
             format!("(customer:$c,plan:$p) isa bill_plan_owner;(plan:$p,invoice:$i) isa bill_invoice_owner;$i has bill_key {};",quoted(&crate::billing::billing_schema::id(id)?))

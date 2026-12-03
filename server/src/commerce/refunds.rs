@@ -10,10 +10,43 @@ impl Engine {
         format!("{} (merchant:$t,customer:$c) isa bill_account;(customer:$c,plan:$p) isa bill_plan_owner;(plan:$p,invoice:$i) isa bill_invoice_owner;(invoice:$i,request:$r) isa commerce_refund_owner;$r has cx_id {};",self.prefix(),q(id))
     }
     pub async fn process_refunds(&self) -> Result<usize> {
+        self.process_selected_refunds(None).await
+    }
+
+    /// A staff request can run its own durable claim independently of recurring billing.
+    pub(crate) async fn submit_refund(
+        &self,
+        invoice: &str,
+        request: &str,
+    ) -> Result<serde_json::Value> {
+        ensure!(
+            self.runtime.sandbox,
+            dog_core::DogError::forbidden("Refunds are available only in test mode").into_anyhow()
+        );
+        let query = format!(
+            "{} $i has bill_key {};fetch {{'id':$r.cx_id,'status':$r.cx_refund_status}};",
+            self.refund_match(request),
+            q(invoice)
+        );
+        ensure!(
+            self.read(query.clone()).await?.len() == 1,
+            dog_core::DogError::not_found("Refund request unavailable").into_anyhow()
+        );
+        self.process_selected_refunds(Some(request)).await?;
+        let rows = self.read(query).await?;
+        rows.into_iter().next().ok_or_else(|| {
+            dog_core::DogError::not_found("Refund request unavailable").into_anyhow()
+        })
+    }
+
+    async fn process_selected_refunds(&self, request: Option<&str>) -> Result<usize> {
         if !self.runtime.sandbox {
             return Ok(0);
         }
-        let rows=self.read(format!("{} (merchant:$t,customer:$c) isa bill_account;(customer:$c,plan:$p) isa bill_plan_owner;(plan:$p,invoice:$i) isa bill_invoice_owner;(invoice:$i,request:$r) isa commerce_refund_owner;$r has cx_refund_status $status,has cx_created $created;$status!='succeeded';$status!='failed';select $r,$i,$c,$created;sort $created;limit 10;fetch {{'id':$r.cx_id,'status':$r.cx_refund_status,'cancel':cx_refund_cancelled($r),'amount':$r.cx_amount,'plugin':$i.bill_provider,'invoice':$i.bill_external_id,'customer':$c.bill_key}};",self.prefix())).await?;
+        let scope = request
+            .map(|id| format!("$r has cx_id {};", q(id)))
+            .unwrap_or_default();
+        let rows=self.read(format!("{} (merchant:$t,customer:$c) isa bill_account;(customer:$c,plan:$p) isa bill_plan_owner;(plan:$p,invoice:$i) isa bill_invoice_owner;(invoice:$i,request:$r) isa commerce_refund_owner;{scope}$r has cx_refund_status $status,has cx_created $created;$status!='succeeded';$status!='failed';select $r,$i,$c,$created;sort $created;limit 10;fetch {{'id':$r.cx_id,'status':$r.cx_refund_status,'cancel':cx_refund_cancelled($r),'amount':$r.cx_amount,'plugin':$i.bill_provider,'invoice':$i.bill_external_id,'customer':$c.bill_key}};",self.prefix())).await?;
         let mut count = 0;
         for row in rows {
             let id = string(&row, "id")?;
@@ -70,7 +103,7 @@ impl Engine {
                 count += 1;
             }
         }
-        self.send_refund_notices(None).await?;
+        self.send_refund_notices(request).await?;
         Ok(count)
     }
     /// Only an existing Business request that has already been claimed can settle
