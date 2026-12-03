@@ -123,6 +123,17 @@ pub struct RefundObservation {
     pub currency: String,
     pub state: RefundState,
 }
+pub enum WebhookNotice {
+    Invoice(InvoiceObservation),
+    Refund(RefundWebhook),
+}
+
+pub struct RefundWebhook {
+    pub invoice_id: String,
+    pub request_id: String,
+    pub external_id: String,
+}
+
 #[async_trait]
 pub trait FinancialPlugin: Send + Sync {
     /// Presentment currencies supported by this connection. Legacy plugins remain USD.
@@ -142,7 +153,7 @@ pub trait FinancialPlugin: Send + Sync {
         &self,
         _headers: &HashMap<String, String>,
         _body: &[u8],
-    ) -> std::result::Result<Option<InvoiceObservation>, WebhookError> {
+    ) -> std::result::Result<Option<WebhookNotice>, WebhookError> {
         Err(WebhookError::Invalid)
     }
     async fn create_customer(&self, key: &str, name: &str, email: &str) -> Result<String>;

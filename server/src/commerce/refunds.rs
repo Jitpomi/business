@@ -3,7 +3,7 @@ use crate::billing::{
     billing_schema::quoted as q,
     engine::{number, string, Engine},
 };
-use crate::finance::{Message, RefundObservation, RefundState};
+use crate::finance::{Message, RefundObservation, RefundState, RefundWebhook};
 use anyhow::{ensure, Result};
 impl Engine {
     fn refund_match(&self, id: &str) -> String {
@@ -70,9 +70,63 @@ impl Engine {
                 count += 1;
             }
         }
-        self.send_refund_notices().await?;
+        self.send_refund_notices(None).await?;
         Ok(count)
     }
+    /// Only an existing Business request that has already been claimed can settle
+    /// from a Stripe event. Observe the refund through its issuing connection.
+    pub(crate) async fn confirm_stripe_refund(
+        &self,
+        plugin_id: &str,
+        event: &RefundWebhook,
+    ) -> Result<()> {
+        if !self.runtime.sandbox {
+            return Ok(());
+        }
+        let rows = self.read(format!(
+            "{} $i has bill_key {},has bill_provider {};fetch {{'status':$r.cx_refund_status,'external':[$r.cx_external],'invoice':$i.bill_external_id,'customer':$c.bill_key}};",
+            self.refund_match(&event.request_id), q(&event.invoice_id), q(plugin_id)
+        )).await?;
+        let Some(row) = rows.first() else {
+            return Ok(());
+        };
+        ensure!(rows.len() == 1, "Ambiguous refund binding");
+        match string(row, "status")? {
+            "queued" | "failed" => return Ok(()),
+            "succeeded" => {
+                ensure!(
+                    row["external"][0] == event.external_id,
+                    "Refund webhook reference mismatch"
+                );
+            }
+            _ => {
+                let plugin = self.runtime.financial(plugin_id)?;
+                ensure!(
+                    plugin.brand() == Some("stripe"),
+                    "Refund connection is not Stripe"
+                );
+                let Some(observed) = plugin
+                    .find_refund(string(row, "invoice")?, &event.request_id)
+                    .await?
+                else {
+                    anyhow::bail!("Stripe refund observation is not available yet");
+                };
+                ensure!(
+                    observed.external_id == event.external_id,
+                    "Refund webhook reference mismatch"
+                );
+                let customer = self.customer(string(row, "customer")?).await?;
+                ensure!(
+                    Self::binding(&customer, plugin_id)? == observed.customer,
+                    "Refund customer binding mismatch"
+                );
+                self.apply_refund(&event.request_id, plugin_id, &observed)
+                    .await?;
+            }
+        }
+        self.send_refund_notices(Some(&event.request_id)).await
+    }
+
     async fn apply_refund(&self, id: &str, plugin: &str, v: &RefundObservation) -> Result<()> {
         crate::finance::opaque_id(&v.external_id)?;
         let next = v.state.as_str();
@@ -92,15 +146,23 @@ impl Engine {
         }
         Ok(())
     }
-    async fn send_refund_notices(&self) -> Result<()> {
+    async fn send_refund_notices(&self, request: Option<&str>) -> Result<()> {
         if self.runtime.notification.is_none() {
             return Ok(());
         }
-        let rows=self.read(format!("{} (merchant:$t,customer:$c) isa bill_account;(customer:$c,plan:$p) isa bill_plan_owner;(plan:$p,invoice:$i) isa bill_invoice_owner;(invoice:$i,request:$r) isa commerce_refund_owner;$r has cx_refund_status 'succeeded',has cx_id $id;let $enabled=cfg_notice_enabled($i,'refund');$enabled==true;let $key=$id+'-refund-receipt';not {{$n isa bill_notice,has bill_key == $key;}};select $r,$i,$c,$key;limit 10;fetch {{'id':$r.cx_id,'invoice':$i.bill_key,'amount':$r.cx_amount,'currency':bill_invoice_currency($i),'email':$c.bill_email}};",self.prefix())).await?;
+        let scope = request
+            .map(|id| format!("$r has cx_id {};", q(id)))
+            .unwrap_or_default();
+        let rows=self.read(format!("{} (merchant:$t,customer:$c) isa bill_account;(customer:$c,plan:$p) isa bill_plan_owner;(plan:$p,invoice:$i) isa bill_invoice_owner;(invoice:$i,request:$r) isa commerce_refund_owner;{scope}$r has cx_refund_status 'succeeded',has cx_id $id;let $enabled=cfg_notice_enabled($i,'refund');$enabled==true;let $key=$id+'-refund-receipt';not {{$n isa bill_notice,has bill_key == $key;}};select $r,$i,$c,$key;limit 10;fetch {{'id':$r.cx_id,'invoice':$i.bill_key,'amount':$r.cx_amount,'currency':bill_invoice_currency($i),'email':$c.bill_email}};",self.prefix())).await?;
         for row in rows {
             let key = format!("{}-refund-receipt", string(&row, "id")?);
             let recipient = string(&row, "email")?;
-            self.runtime.validate_delivery(recipient)?;
+            if let Err(error) = self.runtime.validate_delivery(recipient) {
+                if request.is_some() && self.runtime.sandbox {
+                    continue;
+                }
+                return Err(error);
+            }
             let at = crate::clock::unix_seconds();
             let invoice = string(&row, "invoice")?;
             let amount =

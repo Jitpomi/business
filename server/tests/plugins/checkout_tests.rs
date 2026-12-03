@@ -26,14 +26,28 @@ impl FinancialPlugin for CheckoutBank {
         &self,
         headers: &HashMap<String, String>,
         body: &[u8],
-    ) -> std::result::Result<Option<InvoiceObservation>, WebhookError> {
+    ) -> std::result::Result<Option<WebhookNotice>, WebhookError> {
         if headers.get("x-fixture-signature").map(String::as_str) != Some("accepted") {
             return Err(WebhookError::Unauthorized);
+        }
+        if body.starts_with(b"{") {
+            let refs: Value = serde_json::from_slice(body).map_err(|_| WebhookError::Invalid)?;
+            let get = |key| {
+                refs[key]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or(WebhookError::Invalid)
+            };
+            return Ok(Some(WebhookNotice::Refund(RefundWebhook {
+                invoice_id: get("invoice")?,
+                request_id: get("refund")?,
+                external_id: get("external")?,
+            })));
         }
         let external = std::str::from_utf8(body).map_err(|_| WebhookError::Invalid)?;
         self.observe_invoice(external)
             .await
-            .map(Some)
+            .map(|invoice| Some(WebhookNotice::Invoice(invoice)))
             .map_err(|_| WebhookError::Unavailable)
     }
     fn currencies(&self) -> &[&str] {
@@ -334,6 +348,25 @@ async fn checkout_gateway_scenario(scenario: Scenario) -> Result<()> {
     ensure!(deliveries==usize::from(stored=="paid"),"Webhook omitted or duplicated the receipt");
    }
    bridge(&config_file,"invoice-paid").await?;
+   let refund=uuid::Uuid::new_v4().to_string();
+   let created=server::clock::native_utc();
+   let scope=attester.invoice_match(id)?;
+   let owners=attester.read(format!(r#"{scope} (tenant:$t,member:$owner) isa membership,has membership_role "owner";fetch {{"owner":$owner.identity_id}};"#)).await?;
+   let owner=owners[0]["owner"].as_str().context("Sandbox seller")?;
+   attester.write(format!(r#"{scope} $owner isa person,has identity_id "{owner}";select $t,$i,$owner;insert $r isa commerce_refund,has cx_id "{refund}",has cx_created {created},has cx_amount 100,has cx_refund_status "processing",has cx_busy "{id}:refund";(invoice:$i,request:$r,actor:$owner) isa commerce_refund_owner;fetch {{"id":$r.cx_id}};"#)).await?;
+   ensure!(bank.refund(&external,&refund,100).await.is_err(),"Fixture did not simulate a lost acknowledgement");
+   let confirmed=bank.find_refund(&external,&refund).await?.context("Sandbox provider refund")?;
+   let event=json!({"invoice":id,"refund":refund,"external":confirmed.external_id}).to_string();
+   for (signature,expected,stored) in [("invalid",401,"processing"),("accepted",200,"succeeded"),("accepted",200,"succeeded")] {
+    let response=webhook.clone().oneshot(Request::post("/webhooks/stripe").header("x-fixture-signature",signature).body(Body::from(event.clone()))?).await?;
+    ensure!(response.status().as_u16()==expected,"Unexpected refund webhook response {}",response.status());
+    let rows=attester.read(format!(r#"{scope} (invoice:$i,request:$r) isa commerce_refund_owner;$r has cx_id "{refund}";fetch {{"status":$r.cx_refund_status}};"#)).await?;
+    ensure!(rows.len()==1&&rows[0]["status"]==stored,"Unexpected persisted refund state");
+    ensure!(bank.submissions.load(Ordering::SeqCst)==1,"Refund webhook submitted another refund");
+    let receipts=mail.calls.lock().unwrap().get(&format!("{refund}-refund-receipt")).copied().unwrap_or(0);
+    ensure!(receipts==usize::from(stored=="succeeded"),"Refund webhook omitted or duplicated the receipt");
+   }
+
    return Ok(());
   }
   let worker=server::background::spawn_all((*template).clone());

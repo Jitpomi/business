@@ -1,5 +1,6 @@
 //! Narrow server-to-server ingress; no tenant header controls merchant identity.
 use super::engine::Engine;
+use crate::finance::{RefundWebhook, WebhookNotice};
 use anyhow::Result;
 use axum::{
     body::Bytes,
@@ -42,12 +43,25 @@ async fn webhook(
             crate::finance::WebhookError::Invalid => StatusCode::BAD_REQUEST,
             crate::finance::WebhookError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         })?;
-        if let Some(observation) = observation {
-            if let Some(ingress) = sandbox_account.filter(|_| {
-                state.engine.runtime.sandbox
-                    && plugin_id == "stripe"
-                    && plugin.brand() == Some("stripe")
-            }) {
+        let sandbox_account = sandbox_account.filter(|_| {
+            state.engine.runtime.sandbox
+                && plugin_id == "stripe"
+                && plugin.brand() == Some("stripe")
+        });
+        if let Some(WebhookNotice::Refund(event)) = observation {
+            super::billing_schema::id(&event.request_id).map_err(|_| StatusCode::BAD_REQUEST)?;
+            super::billing_schema::id(&event.invoice_id).map_err(|_| StatusCode::BAD_REQUEST)?;
+            if let Some(ingress) = sandbox_account {
+                ingress.reconcile_sandbox_refund(&event).await?;
+            } else if plugin.brand() == Some("stripe") {
+                state
+                    .engine
+                    .confirm_stripe_refund(&plugin_id, &event)
+                    .await
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            }
+        } else if let Some(WebhookNotice::Invoice(observation)) = observation {
+            if let Some(ingress) = sandbox_account {
                 ingress.reconcile_sandbox_invoice(&observation).await?;
             } else {
                 state
@@ -205,6 +219,42 @@ impl ManagedIngress {
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         }
         Ok(())
+    }
+
+    async fn reconcile_sandbox_refund(&self, event: &RefundWebhook) -> Result<(), StatusCode> {
+        let q = super::billing_schema::quoted;
+        let rows = crate::storage::read(
+            &self.state,
+            &format!(
+                r#"match $r isa commerce_refund,has cx_id {};
+            $i isa bill_invoice,has bill_key {},has bill_provider $provider;
+            (invoice:$i,request:$r) isa commerce_refund_owner;
+            (plan:$p,invoice:$i) isa bill_invoice_owner;(customer:$c,plan:$p) isa bill_plan_owner;
+            (merchant:$t,customer:$c) isa bill_account;$t has status "active";
+            fetch {{"merchant":$t.tenant_id,"provider":$provider}};"#,
+                q(&event.request_id),
+                q(&event.invoice_id)
+            ),
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let row = match rows.as_slice() {
+            [] => return Ok(()),
+            [row] => row,
+            _ => return Err(StatusCode::SERVICE_UNAVAILABLE),
+        };
+        let merchant = row["merchant"]
+            .as_str()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let provider = row["provider"]
+            .as_str()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        self.tenant(merchant)
+            .await?
+            .engine
+            .confirm_stripe_refund(provider, event)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
     }
 
     async fn tenant(&self, id: &str) -> Result<Ingress, StatusCode> {

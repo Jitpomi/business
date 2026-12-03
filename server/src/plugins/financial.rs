@@ -151,7 +151,7 @@ impl FinancialPlugin for BuiltinFinancial {
         &self,
         headers: &std::collections::HashMap<String, String>,
         body: &[u8],
-    ) -> std::result::Result<Option<InvoiceObservation>, WebhookError> {
+    ) -> std::result::Result<Option<WebhookNotice>, WebhookError> {
         if self.provider != Provider::Stripe {
             return Err(WebhookError::Invalid);
         }
@@ -171,11 +171,25 @@ impl FinancialPlugin for BuiltinFinancial {
         {
             return Err(WebhookError::Invalid);
         }
-        if !event["type"].as_str().unwrap_or("").starts_with("invoice.")
-            || event
-                .pointer("/data/object/metadata/business_invoice")
-                .and_then(Value::as_str)
-                .is_none()
+        let kind = event["type"].as_str().unwrap_or("");
+        let object = &event["data"]["object"];
+        if matches!(kind, "refund.created" | "refund.updated" | "refund.failed") {
+            let (Some(invoice), Some(request)) = (
+                object["metadata"]["business_invoice"].as_str(),
+                object["metadata"]["business_refund"].as_str(),
+            ) else {
+                return Ok(None);
+            };
+            let external = field(object, "id").map_err(|_| WebhookError::Invalid)?;
+            safe_id(external).map_err(|_| WebhookError::Invalid)?;
+            return Ok(Some(WebhookNotice::Refund(RefundWebhook {
+                invoice_id: invoice.into(),
+                request_id: request.into(),
+                external_id: external.into(),
+            })));
+        }
+        if !kind.starts_with("invoice.")
+            || object["metadata"]["business_invoice"].as_str().is_none()
         {
             return Ok(None);
         }
@@ -185,7 +199,7 @@ impl FinancialPlugin for BuiltinFinancial {
             .ok_or(WebhookError::Invalid)?;
         self.observe_invoice(external)
             .await
-            .map(Some)
+            .map(|invoice| Some(WebhookNotice::Invoice(invoice)))
             .map_err(|_| WebhookError::Unavailable)
     }
     fn brand(&self) -> Option<&'static str> {
