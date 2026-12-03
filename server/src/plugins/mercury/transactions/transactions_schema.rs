@@ -69,8 +69,16 @@ pub fn query(values: &HashMap<String, String>) -> Result<Vec<(String, String)>> 
             }
             "start" | "end" | "postedStart" | "postedEnd" => {
                 require(
-                    chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
-                        || chrono::DateTime::parse_from_rfc3339(value).is_ok(),
+                    time::Date::parse(
+                        value,
+                        time::macros::format_description!("[year]-[month]-[day]"),
+                    )
+                    .is_ok()
+                        || time::OffsetDateTime::parse(
+                            value,
+                            &time::format_description::well_known::Rfc3339,
+                        )
+                        .is_ok(),
                     "Invalid transaction date",
                 )?;
             }

@@ -69,7 +69,7 @@ pub(super) async fn check(
     .await?
     .is_empty()
     {
-        let at = chrono::Utc::now().timestamp() + 86400;
+        let at = time::OffsetDateTime::now_utc().unix_timestamp() + 86400;
         let bindings = q(&json!({"my-finance":external}).to_string());
         let tx = state
             .driver

@@ -94,7 +94,7 @@ struct TenantSource {
 #[async_trait::async_trait]
 impl dog_queue::supervisor::TenantWorkers for TenantSource {
     async fn page(&self, after: Option<&str>) -> dog_queue::QueueResult<Vec<String>> {
-        let query = discovery_query(after, chrono::Utc::now().timestamp());
+        let query = discovery_query(after, crate::clock::unix_seconds());
         let rows = crate::storage::read(&self.template.store.state, &query)
             .await
             .map_err(|_| {

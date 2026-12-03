@@ -100,7 +100,7 @@ impl Provider {
         )
     }
     fn claims(&self) -> Value {
-        let now = chrono::Utc::now().timestamp();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         json!({"iss":self.url,"sub":"external-user","aud":"jitpomi-business-api","exp":now+300,"iat":now,"auth_time":now,"amr":["mfa","webauthn"],"email":"owner@example.invalid","email_verified":true})
     }
     fn token(&self, claims: &Value, typ: &str) -> Result<String> {
@@ -128,10 +128,19 @@ async fn oidc_accepts_only_trusted_api_tokens_and_signed_assurance() -> Result<(
     for (key, value) in [
         ("iss", json!("https://untrusted.invalid")),
         ("aud", json!("frontend-client-id")),
-        ("exp", json!(chrono::Utc::now().timestamp() - 60)),
-        ("iat", json!(chrono::Utc::now().timestamp() + 600)),
+        (
+            "exp",
+            json!(time::OffsetDateTime::now_utc().unix_timestamp() - 60),
+        ),
+        (
+            "iat",
+            json!(time::OffsetDateTime::now_utc().unix_timestamp() + 600),
+        ),
         ("sub", json!("")),
-        ("auth_time", json!(chrono::Utc::now().timestamp() + 600)),
+        (
+            "auth_time",
+            json!(time::OffsetDateTime::now_utc().unix_timestamp() + 600),
+        ),
     ] {
         let mut bad = claims.clone();
         bad[key] = value;
@@ -298,7 +307,7 @@ async fn oidc_dog_auth_identity_linking_and_tenant_rbac_end_to_end() -> Result<(
         weak["amr"]=json!(["mfa"]);let weak_token=primary.token(&weak,"at+jwt")?;
         ensure!(request(&app,"tenant-a",&weak_token,"read",query.clone()).await?.0==200,"Read unnecessarily required write assurance");
         ensure!(request(&app,"tenant-a",&weak_token,"write",query.clone()).await?.0==403,"Per-operation assurance bypassed");
-        let mut old=primary.claims();old["auth_time"]=json!(chrono::Utc::now().timestamp()-3600);
+        let mut old=primary.claims();old["auth_time"]=json!(time::OffsetDateTime::now_utc().unix_timestamp()-3600);
         ensure!(request(&app,"tenant-a",&primary.token(&old,"at+jwt")?,"read",query.clone()).await?.0==403,"Recent authentication bypassed");
         // Explicit linking needs both authenticated proofs, never an email match.
         let mut new=partner.claims();new["sub"]=json!("new-external-account");new["email"]=json!("alice@example.com");let new_token=partner.token(&new,"at+jwt")?;
@@ -338,9 +347,9 @@ async fn oidc_dog_auth_identity_linking_and_tenant_rbac_end_to_end() -> Result<(
         // Managed invitation acceptance uses signed provider email proof, with
         // no financial runtime and no credentials in the domain graph.
         let buyer=uuid::Uuid::new_v4().to_string();let customer=uuid::Uuid::new_v4().to_string();let invitation=uuid::Uuid::new_v4().to_string();
-        let until=(chrono::Utc::now()+chrono::Duration::hours(48)).naive_utc().format("%Y-%m-%dT%H:%M:%S%.6f").to_string();
+        let until=server::clock::native_literal(time::OffsetDateTime::now_utc()+time::Duration::hours(48));
         let tx=driver.transaction(&db,typedb_driver::TransactionType::Write).await?;
-        tx.query(format!("match $merchant isa tenant,has tenant_id 'tenant-a';insert $buyer isa tenant,has tenant_id '{buyer}',has name 'Managed buyer',has status 'active',has revision 'invited';$c isa bill_customer,has bill_key '{customer}',has name 'Managed buyer',has bill_email 'invited@example.invalid',has bill_policy 'customer',has bill_choice 'manual',has bill_provider '',has bill_bindings '{{}}',has bill_method_plugin '',has bill_payment_method '',has bill_consent '',has bill_revision 'invited';(merchant:$merchant,buyer:$buyer,customer:$c) isa bill_account;$l isa account_invitation,has invitation_id '{invitation}',has invitation_email 'invited@example.invalid',has invitation_target '{buyer}',has invitation_revision 'invited',has invitation_expires {},has invitation_valid_until {until},has invitation_used false;",chrono::Utc::now().timestamp()+172800)).await?;tx.commit().await?;
+        tx.query(format!("match $merchant isa tenant,has tenant_id 'tenant-a';insert $buyer isa tenant,has tenant_id '{buyer}',has name 'Managed buyer',has status 'active',has revision 'invited';$c isa bill_customer,has bill_key '{customer}',has name 'Managed buyer',has bill_email 'invited@example.invalid',has bill_policy 'customer',has bill_choice 'manual',has bill_provider '',has bill_bindings '{{}}',has bill_method_plugin '',has bill_payment_method '',has bill_consent '',has bill_revision 'invited';(merchant:$merchant,buyer:$buyer,customer:$c) isa bill_account;$l isa account_invitation,has invitation_id '{invitation}',has invitation_email 'invited@example.invalid',has invitation_target '{buyer}',has invitation_revision 'invited',has invitation_expires {},has invitation_valid_until {until},has invitation_used false;",time::OffsetDateTime::now_utc().unix_timestamp()+172800)).await?;tx.commit().await?;
         let accept=|proof:&str|axum::http::Request::post("/authentication").header("content-type","application/json").header("x-service-method","account").body(axum::body::Body::from(json!({"operation":"accept_invitation","invitation_id":invitation,"accessToken":proof}).to_string()));
         let mut invited=primary.claims();invited["sub"]=json!("invited-external");invited["email"]=json!("invited@example.invalid");invited["email_verified"]=json!(false);
         ensure!(machine_app.clone().oneshot(accept(&primary.token(&invited,"at+jwt")?)?).await?.status()==403,"Unverified invitation email accepted");

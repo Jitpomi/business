@@ -58,8 +58,9 @@ fn email(v: &Value) -> bool {
         })
 }
 fn date(v: &Value) -> bool {
-    v.as_str()
-        .is_some_and(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok())
+    v.as_str().is_some_and(|s| {
+        time::Date::parse(s, time::macros::format_description!("[year]-[month]-[day]")).is_ok()
+    })
 }
 fn money(v: &Value) -> bool {
     // Validate the JSON decimal as supplied; never round money or compute totals.

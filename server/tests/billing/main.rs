@@ -82,7 +82,7 @@ async fn scheduled_payment_receipt_and_decline_reminder() -> Result<()> {
         "Read-only Mercury connection became writable"
     );
     let outcome=async {
-        let now=chrono::Utc::now().timestamp();
+        let now=time::OffsetDateTime::now_utc().unix_timestamp();
         let tx=driver.transaction(&name,TransactionType::Write).await?;
         tx.query(format!(r#"insert $t isa tenant,has tenant_id "{merchant}",has name "TEST billing merchant",has status "active",has revision "initial";"#)).await?;
         tx.commit().await?;
@@ -155,7 +155,7 @@ async fn scheduled_payment_receipt_and_decline_reminder() -> Result<()> {
         let paid=evidence.iter().find(|r|r["status"]=="paid").unwrap();
         for (signed,live,account,expected) in [(false,false,None,401),(true,true,None,400),(true,false,Some("acct_foreign"),400),(true,false,None,200),(true,false,None,200)] {
             let body=json!({"id":"evt_fixture","type":"invoice.payment_succeeded","livemode":live,"account":account,"data":{"object":{"id":paid["external"],"status":"open","metadata":{"business_invoice":paid["id"]}}}}).to_string();
-            let ts=chrono::Utc::now().timestamp();
+            let ts=time::OffsetDateTime::now_utc().unix_timestamp();
             let mut mac=Hmac::<Sha256>::new_from_slice(b"whsec_synthetic_signature_test")?;
             mac.update(format!("{ts}.{body}").as_bytes());
             let digest=mac.finalize().into_bytes().iter().map(|b|format!("{b:02x}")).collect::<String>();
@@ -229,7 +229,7 @@ async fn account_and_invoice_workflow_without_provider_effects() -> Result<()> {
         ensure!(customer.len() == 1, "Accepted customer missing");
         let customer = customer[0]["id"].as_str().context("Missing customer ID")?;
         let plan = uuid::Uuid::new_v4().to_string();
-        let at = chrono::Utc::now().timestamp();
+        let at = time::OffsetDateTime::now_utc().unix_timestamp();
         engine.write(format!(r#"{} insert $p isa bill_plan,has bill_key "{plan}",has name "TEST one-time work",has bill_amount 500,has bill_due_days 7,has bill_anchor {at},has bill_next {at},has bill_sequence 0,has bill_interval "once",has bill_status "active";(customer:$c,plan:$p) isa bill_plan_owner;fetch {{"id":$p.bill_key}};"#,engine.customer_match(customer)?)).await?;
         ensure!(engine.enqueue_due(at - 1).await? == 0, "Invoice issued early");
         ensure!(engine.enqueue_due(at).await? == 1, "Due occurrence missing");

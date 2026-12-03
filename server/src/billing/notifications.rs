@@ -41,15 +41,15 @@ impl Engine {
             crate::finance::display_money(string(row, "currency")?, number(row, "amount")?)?;
         let description = string(row, "description")?;
         let url = string(row, "url")?;
+        let due = time::OffsetDateTime::from_unix_timestamp(due)?;
         let (subject, body) = if kind == "receipt" {
             ("Payment received",format!("Thank you. Your invoice {id} for {description} is marked paid.\nAmount: {amount}\nView your invoice: {url}\n"))
         } else {
-            (if now>=due {"Payment reminder"} else {"Your invoice"},format!("Your invoice {id} for {description} is {}.\nAmount: {amount}\nDue: {} UTC\nView and pay securely: {url}\nIf you need more time, please contact us. If payment is already processing, no further action is needed.\n",if now>=due{"due"}else{"ready"},chrono::DateTime::from_timestamp(due,0).ok_or_else(||anyhow::anyhow!("Invalid date"))?.format("%Y-%m-%d")))
+            (if now>=due.unix_timestamp() {"Payment reminder"} else {"Your invoice"},format!("Your invoice {id} for {description} is {}.\nAmount: {amount}\nDue: {} UTC\nView and pay securely: {url}\nIf you need more time, please contact us. If payment is already processing, no further action is needed.\n",if now>=due.unix_timestamp(){"due"}else{"ready"},due.date()))
         };
-        let due_text = chrono::DateTime::from_timestamp(due, 0)
-            .ok_or_else(|| anyhow::anyhow!("Invalid date"))?
-            .format("%Y-%m-%d %H:%M UTC")
-            .to_string();
+        let due_text = due.format(time::macros::format_description!(
+            "[year]-[month]-[day] [hour]:[minute] UTC"
+        ))?;
         let values = std::collections::BTreeMap::from([
             ("invoice_id", id.to_owned()),
             ("description", description.to_owned()),

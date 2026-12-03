@@ -169,7 +169,7 @@ pub async fn check(e: &Engine) -> Result<()> {
     // Known token is seeded only in this disposable database, never an existing account.
     let token = "f".repeat(64);
     let key = format!("{:x}", Sha256::digest(token.as_bytes()));
-    let expiry = chrono::Utc::now().timestamp() + 1800;
+    let expiry = time::OffsetDateTime::now_utc().unix_timestamp() + 1800;
     let store = server::auth::plugins::local::Local::configured(&e.state.database)?;
     let account = store.lookup("new-links@example.com", true)?.unwrap();
     let target = account["subject"].as_str().unwrap();
@@ -408,7 +408,7 @@ async fn native_invitation(
         query=format!("match $c isa bill_customer,has bill_key {};$b isa tenant,has tenant_id {},has revision {};(buyer:$b,customer:$c) isa bill_account;update $b has revision {};",q(&customer),q(&buyer),rows[0]["data"]["revision"],q(&revision));
     }
     if action != "revoke_invite" {
-        query+=&format!("match $c has bill_email $email_attr;let $email=$email_attr;let $now=request_now();let $until=$now+P2D;put $l isa account_invitation,has invitation_id {},has invitation_target {},has invitation_email == $email,has invitation_revision {},has invitation_expires {},has invitation_valid_until == $until,has invitation_used false;",q(&invitation),q(&buyer),q(&revision),chrono::Utc::now().timestamp()+172800);
+        query+=&format!("match $c has bill_email $email_attr;let $email=$email_attr;let $now=request_now();let $until=$now+P2D;put $l isa account_invitation,has invitation_id {},has invitation_target {},has invitation_email == $email,has invitation_revision {},has invitation_expires {},has invitation_valid_until == $until,has invitation_used false;",q(&invitation),q(&buyer),q(&revision),time::OffsetDateTime::now_utc().unix_timestamp()+172800);
     }
     query += "fetch {'id':$c.bill_key};";
     let (status, out) = call(

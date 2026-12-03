@@ -392,9 +392,11 @@ impl Engine {
                 }
             }
             Step::Delay { id, seconds } => {
-                run.wake =
-                    dog_queue::timing::delayed_at(chrono::Utc::now(), u64::try_from(seconds)?)?
-                        .timestamp();
+                run.wake = dog_queue::timing::delayed_at(
+                    dog_queue::QueueTimestamp::now(),
+                    u64::try_from(seconds)?,
+                )?
+                .timestamp();
                 run.status = "waiting".into();
                 run.outputs.insert(id, json!({"resume_at":run.wake}));
                 run.cursor += 1;
@@ -483,7 +485,7 @@ impl Engine {
                 });
                 run.status = "running".into();
                 run.wake = dog_queue::timing::delayed_at(
-                    chrono::Utc::now(),
+                    dog_queue::QueueTimestamp::now(),
                     connector
                         .timeout_seconds()
                         .checked_add(60)
@@ -542,7 +544,7 @@ impl Engine {
                             run.wake = 0;
                         } else {
                             run.wake = dog_queue::timing::retry_at(
-                                chrono::Utc::now(),
+                                dog_queue::QueueTimestamp::now(),
                                 previous,
                                 1,
                                 64,

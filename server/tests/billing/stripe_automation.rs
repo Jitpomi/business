@@ -113,7 +113,7 @@ fn grant(
     time: &str,
 ) -> String {
     let (revision, plan) = terms;
-    let at = chrono::Utc::now().timestamp();
+    let at = time::OffsetDateTime::now_utc().unix_timestamp();
     format!("match $c isa bill_customer,has bill_key {};$by isa person,has identity_id {};let $now=request_now();$approved isa bill_plan,has bill_key {};insert $e isa bill_consent_evidence,has bill_key {},has bill_revision {},has consent_plan_count 1,has bill_updated {at},has consent_claim {},has method_plugin {},has method_ref {},has consent_at == {time};(customer:$c,actor:$by,evidence:$e) isa bill_consent_owner;(evidence:$e,plan:$approved) isa bill_consent_plan;fetch {{'id':$e.bill_key,'at':$e.consent_at}};",q(customer),q(actor),q(plan),q(id),q(revision),q(&format!("{customer}:{revision}:{id}")),q(plugin),q(method))
 }
 pub(super) fn grant_template(
@@ -406,7 +406,7 @@ async fn run(phase: &str) -> Result<()> {
             .await?
             .is_empty()
             {
-                let anchor = chrono::Utc::now().timestamp() - 60;
+                let anchor = time::OffsetDateTime::now_utc().unix_timestamp() - 60;
                 native(&router,tenant,&token,format!("match $c isa bill_customer,has bill_key {};insert $p isa bill_plan,has bill_key {},has name 'TEST ONLY Stripe {label} tenant plugin',has bill_amount 100,has bill_due_days 0,has bill_anchor {anchor},has bill_next {anchor},has bill_sequence 0,has bill_interval 'once',has bill_status 'active';(customer:$c,plan:$p) isa bill_plan_owner;fetch {{'id':$p.bill_key}};",q(customer),q(plan))).await?;
             }
             if label == "revoked" {
@@ -421,7 +421,7 @@ async fn run(phase: &str) -> Result<()> {
                 .await?
                 .is_empty()
                 {
-                    let at = chrono::Utc::now().timestamp() - 60;
+                    let at = time::OffsetDateTime::now_utc().unix_timestamp() - 60;
                     native(&router,tenant,&token,format!("match $c isa bill_customer,has bill_key {};insert $p isa bill_plan,has bill_key {},has name 'TEST unapproved scope control',has bill_amount 100,has bill_due_days 0,has bill_anchor {at},has bill_next {at},has bill_sequence 0,has bill_interval 'once',has bill_status 'active';(customer:$c,plan:$p) isa bill_plan_owner;fetch {{'id':$p.bill_key}};",q(customer),q(other))).await?;
                 }
             }
@@ -597,7 +597,7 @@ async fn run(phase: &str) -> Result<()> {
                 let (status,body)=http(&router,buyer,buyer_token,"/data",json!({"query":query}),Some("write")).await?;ensure!(status>=400||body["ok"]["answers"].as_array().is_some_and(Vec::is_empty),"Revoked revision restored");
                 invoke(&router,&tenant,token,"collect","collect-after-revocation",Some(&invoice)).await?;
                 let next=case["future_plan"].as_str().unwrap();
-                if read(&state,&format!("match $p isa bill_plan,has bill_key {};fetch {{'id':$p.bill_key}};",q(next))).await?.is_empty(){let at=chrono::Utc::now().timestamp()+86400;native(&router,&tenant,token,format!("match $c isa bill_customer,has bill_key {};insert $p isa bill_plan,has bill_key {},has name 'TEST future consent scope',has bill_amount 100,has bill_due_days 0,has bill_anchor {at},has bill_next {at},has bill_sequence 0,has bill_interval 'once',has bill_status 'active';(customer:$c,plan:$p) isa bill_plan_owner;fetch {{'id':$p.bill_key}};",q(customer),q(next))).await?;}
+                if read(&state,&format!("match $p isa bill_plan,has bill_key {};fetch {{'id':$p.bill_key}};",q(next))).await?.is_empty(){let at=time::OffsetDateTime::now_utc().unix_timestamp()+86400;native(&router,&tenant,token,format!("match $c isa bill_customer,has bill_key {};insert $p isa bill_plan,has bill_key {},has name 'TEST future consent scope',has bill_amount 100,has bill_due_days 0,has bill_anchor {at},has bill_next {at},has bill_sequence 0,has bill_interval 'once',has bill_status 'active';(customer:$c,plan:$p) isa bill_plan_owner;fetch {{'id':$p.bill_key}};",q(customer),q(next))).await?;}
                 let _=ok(&router,buyer,buyer_token,"/financial",json!({"action":"payment_methods","customer_id":customer,"plugin_id":"my-finance"}),None).await?;
                 let key=case["renewed_consent_key"].as_str().unwrap();
                 if read(&state,&format!("match $e isa bill_consent_evidence,has bill_key {};fetch {{'id':$e.bill_key}};",q(key))).await?.is_empty(){native(&router,buyer,buyer_token,grant_template(customer,key,revision,next,"my-finance",case["payment_method"].as_str().unwrap())).await?;}

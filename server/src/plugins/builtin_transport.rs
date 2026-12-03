@@ -461,9 +461,8 @@ pub fn safe_id(id: &str) -> Result<()> {
     Ok(())
 }
 fn date(at: i64) -> Result<String> {
-    Ok(chrono::DateTime::from_timestamp(at, 0)
-        .ok_or_else(|| anyhow::anyhow!("Invalid timestamp"))?
-        .format("%Y-%m-%d")
+    Ok(time::OffsetDateTime::from_unix_timestamp(at)?
+        .date()
         .to_string())
 }
 pub fn pairs(values: &[(&str, &str)]) -> Vec<(String, String)> {

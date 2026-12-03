@@ -47,7 +47,7 @@ impl Job for Advance {
                         &dog_queue::QueueCtx::new(&engine.store.tenant),
                         &self.id,
                         &self.revision,
-                        chrono::Utc::now(),
+                        dog_queue::QueueTimestamp::now(),
                     )
                     .await?;
                 }
@@ -82,7 +82,7 @@ pub(crate) fn outbox(
     let message = dog_queue::CodecRegistry::new().encode_job(
         &delivery,
         dog_queue::EnqueueOptions::scheduled(
-            chrono::DateTime::from_timestamp(when, 0)
+            dog_queue::QueueTimestamp::from_timestamp(when, 0)
                 .ok_or_else(|| anyhow::anyhow!("Invalid delivery time"))?,
         ),
     )?;

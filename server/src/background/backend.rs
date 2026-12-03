@@ -2,7 +2,7 @@
 //! Uses the existing private automation record schema; no customer data is rewritten.
 use crate::automation::store::{q, Record, Store};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use dog_queue::QueueTimestamp;
 use dog_queue::{backend::BoxStream, *};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -101,7 +101,7 @@ impl TypeDBBackend {
         let mut value = desired.clone();
         for _ in 0..3 {
             let encoded = serde_json::to_value(&value)?;
-            let guard=format!("$held isa automation_record,has auto_key {},has auto_tenant {},has auto_revision {},has auto_status \"processing\",has auto_when $deadline;$deadline > {};",q(&old.key),q(&self.store.tenant),q(&old.revision),Utc::now().timestamp());
+            let guard=format!("$held isa automation_record,has auto_key {},has auto_tenant {},has auto_revision {},has auto_status \"processing\",has auto_when $deadline;$deadline > {};",q(&old.key),q(&self.store.tenant),q(&old.revision),QueueTimestamp::now().timestamp());
             match self
                 .store
                 .cas_guarded(
@@ -178,7 +178,7 @@ impl TypeDBBackend {
         if !value
             .record
             .lease_until()
-            .is_some_and(|until| until > Utc::now())
+            .is_some_and(|until| until > QueueTimestamp::now())
         {
             return Err(QueueError::LeaseExpired);
         }
@@ -229,7 +229,7 @@ impl QueueBackend for TypeDBBackend {
     }
     async fn dequeue(&self, ctx: QueueCtx, queues: &[&str]) -> QueueResult<Option<LeasedJob>> {
         self.check(&ctx)?;
-        let rows = crate::storage::read(&self.store.state,&format!("{} $r isa automation_record,has auto_tenant {},has auto_kind \"job\",has auto_key $key,has auto_when $when;$when <= {};{{$r has auto_status \"enqueued\";}} or {{$r has auto_status \"retrying\";}} or {{$r has auto_status \"processing\";}};select $r,$when,$key;sort $when,$key;limit 32;fetch {{'id':$r.auto_key}};",self.store.prefix(),q(&ctx.tenant_id),Utc::now().timestamp())).await.map_err(error)?;
+        let rows = crate::storage::read(&self.store.state,&format!("{} $r isa automation_record,has auto_tenant {},has auto_kind \"job\",has auto_key $key,has auto_when $when;$when <= {};{{$r has auto_status \"enqueued\";}} or {{$r has auto_status \"retrying\";}} or {{$r has auto_status \"processing\";}};select $r,$when,$key;sort $when,$key;limit 32;fetch {{'id':$r.auto_key}};",self.store.prefix(),q(&ctx.tenant_id),QueueTimestamp::now().timestamp())).await.map_err(error)?;
         for row in rows {
             let id = row["id"]
                 .as_str()
@@ -237,14 +237,14 @@ impl QueueBackend for TypeDBBackend {
                 .ok_or_else(|| QueueError::Internal("Invalid queue ID".into()))?;
             let (old, mut value) = self.load(&ctx, &JobId::from(id)).await?;
             if !queues.contains(&value.record.message.queue.as_str())
-                || value.due() > Utc::now().timestamp()
+                || value.due() > QueueTimestamp::now().timestamp()
             {
                 continue;
             }
             if value.record.status.is_processing() {
                 // Recovery redelivers the revision reference, never a raw payment.
                 // The workflow's effect journal decides whether retry is safe.
-                if !value.record.lease_expired(Utc::now()) {
+                if !value.record.lease_expired(QueueTimestamp::now()) {
                     continue;
                 }
                 if value.record.attempt > value.record.message.max_retries {
@@ -252,21 +252,22 @@ impl QueueBackend for TypeDBBackend {
                         .record
                         .fail("Delivery lease expired; retry budget exhausted".into());
                 } else {
-                    value.record.schedule_retry(Utc::now());
+                    value.record.schedule_retry(QueueTimestamp::now());
                 }
                 value.lease = None;
                 self.save_candidate(&ctx, &old, &value).await?;
                 continue;
             }
-            if !value.record.status.is_eligible(Utc::now())
-                || !value.record.message.is_eligible(Utc::now())
+            if !value.record.status.is_eligible(QueueTimestamp::now())
+                || !value.record.message.is_eligible(QueueTimestamp::now())
             {
                 continue;
             }
             let token = LeaseToken::new();
-            let until = Utc::now()
-                + chrono::Duration::from_std(self.lease_duration)
-                    .map_err(|_| QueueError::InvalidConfig("Invalid lease duration".into()))?;
+            let until = time::Duration::try_from(self.lease_duration)
+                .ok()
+                .and_then(|duration| QueueTimestamp::now().checked_add(duration))
+                .ok_or_else(|| QueueError::InvalidConfig("Invalid lease duration".into()))?;
             value.record.attempt = value
                 .record
                 .attempt
@@ -301,7 +302,7 @@ impl QueueBackend for TypeDBBackend {
         id: JobId,
         token: LeaseToken,
         reason: String,
-        retry: Option<DateTime<Utc>>,
+        retry: Option<QueueTimestamp>,
     ) -> QueueResult<()> {
         let (old, mut value) = self.load(&ctx, &id).await?;
         Self::validate(&value, &token)?;
@@ -323,9 +324,10 @@ impl QueueBackend for TypeDBBackend {
     ) -> QueueResult<()> {
         let (old, mut value) = self.load(&ctx, &id).await?;
         Self::validate(&value, &token)?;
-        let until = Utc::now()
-            + chrono::Duration::from_std(extra)
-                .map_err(|_| QueueError::InvalidConfig("Invalid extension".into()))?;
+        let until = time::Duration::try_from(extra)
+            .ok()
+            .and_then(|duration| QueueTimestamp::now().checked_add(duration))
+            .ok_or_else(|| QueueError::InvalidConfig("Invalid extension".into()))?;
         value
             .record
             .start_processing(token, until.max(value.record.lease_until().unwrap()));

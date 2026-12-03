@@ -69,7 +69,7 @@ pub async fn exercise(store: &Store, other: &Store) -> Result<()> {
         .enqueue(
             ctx.clone(),
             JobMessage::new("contract", b"{}".to_vec(), "json", "contract")
-                .with_run_at(chrono::Utc::now() + chrono::Duration::hours(1)),
+                .with_run_at(dog_queue::QueueTimestamp::now() + time::Duration::hours(1)),
         )
         .await?;
     ensure!(

@@ -152,7 +152,7 @@ async fn migrate_fixture(separated: bool) -> Result<()> {
         tx.query(format!(r#"insert $p isa person,has identity_id "preserved-person",has name "Preserved",has email "preserved@example.invalid",has status "active"{attributes};{credential}$t isa tenant,has tenant_id "preserved-tenant",has name "Preserved",has status "active",has revision "initial";(tenant:$t,member:$p) isa membership,has membership_role "owner",has start_at 2020-01-01T00:00:00;"#)).await?;tx.commit().await?;
         if separated {
             let tx=driver.transaction(&db,TransactionType::Write).await?;
-            tx.query(format!("insert $l isa account_link,has token_key 'pending-reset',has email 'preserved@example.invalid',has link_kind 'reset',has link_target 'preserved-person',has link_version 'preserved-version',has link_expires {},has link_used false;$r isa auth_revocation,has token_key 'pending-revocation';",chrono::Utc::now().timestamp()+1800)).await?;tx.commit().await?;
+            tx.query(format!("insert $l isa account_link,has token_key 'pending-reset',has email 'preserved@example.invalid',has link_kind 'reset',has link_target 'preserved-person',has link_version 'preserved-version',has link_expires {},has link_used false;$r isa auth_revocation,has token_key 'pending-revocation';",time::OffsetDateTime::now_utc().unix_timestamp()+1800)).await?;tx.commit().await?;
         }
         let before=server::database::snapshot::records(&driver,&db).await?;
         ensure!(server::credential_migration::migrate(&driver,&db).await?==1,"Wrong migration count");

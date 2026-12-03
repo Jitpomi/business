@@ -9,12 +9,12 @@ aes-gcm = "=0.10.3"
 anyhow = "1.0.102"
 async-trait = "0.1.89"
 axum = "0.8.8"
-dog-queue = { git = "https://github.com/Jitpomi/dogrs", rev = "fa1626af0077fc530b29387fc91611b1d07f6adb", default-features = false, features = ["json"] }
-dog-auth = "=0.3.1"
-dog-auth-local = "0.3.0"
-dog-transport = { version = "0.3.0", features = ["http"] }
-dog-core = { version = "0.3.0", features = ["serde", "adapters"] }
-dog-typedb = "=0.3.6"
+dog-queue = { version = "=0.5.0", default-features = false, features = ["json"] }
+dog-auth = "=0.5.0"
+dog-auth-local = "=0.5.0"
+dog-transport = { version = "=0.5.0", features = ["http"] }
+dog-core = { version = "=0.5.0", features = ["serde", "adapters"] }
+dog-typedb = "=0.5.0"
 dotenvy = "0.15.7"
 futures = "0.3.32"
 serde = { version = "1.0.228", features = ["derive"] }
@@ -24,16 +24,15 @@ tracing = "0.1.41"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 regex = "1.11.1"
 uuid = { version = "1.11.0", features = ["v4"] }
-typedb-driver = "=3.13.6"
-typeql = "=3.13.4"
+typedb-driver = { package = "jitpomi-typedb-driver", version = "=3.13.6" }
+typeql = { package = "jitpomi-typeql", version = "=3.15.0" }
 
 sha2 = "0.10"
 hmac = "0.12"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 subtle = "2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "form", "query"] }
-chrono = "0.4"
-time = { version = "0.3.55", features = ["large-dates"] }
+time = { version = "0.3.55", features = ["large-dates", "formatting", "parsing", "macros"] }
 
 bcrypt = "0.19"
 base64 = "0.22"
@@ -49,11 +48,3 @@ hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 tempfile = "3"
 http = "1"
 http-body-util = "0.1"
-
-# Reviewed maintained transport; preserves the TypeDB 3.13 protocol.
-[patch.crates-io]
-typedb-driver = { git = "https://github.com/Jitpomi/typedb-driver", rev = "548a885bc3dee18a3a84fb3092e8b45dc9a4e081" }
-
-# Maintained DogRS 0.3 auth backport; core source is identical to registry 0.3.0.
-dog-auth = { git = "https://github.com/Jitpomi/dogrs", rev = "d2756c95569f05ba81e7d6fdc0ceed92acf4d5a1" }
-dog-core = { git = "https://github.com/Jitpomi/dogrs", rev = "d2756c95569f05ba81e7d6fdc0ceed92acf4d5a1" }

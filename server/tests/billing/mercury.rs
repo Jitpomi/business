@@ -105,7 +105,7 @@ async fn run(processing_only: bool) -> Result<()> {
     )?;
     let result=async {
         if saved.is_none() {
-        let customer=uuid::Uuid::new_v4();let buyer=uuid::Uuid::new_v4();let plan=uuid::Uuid::new_v4();let now=chrono::Utc::now().timestamp();
+        let customer=uuid::Uuid::new_v4();let buyer=uuid::Uuid::new_v4();let plan=uuid::Uuid::new_v4();let now=time::OffsetDateTime::now_utc().unix_timestamp();
         let tx=driver.transaction(&name,TransactionType::Write).await?;
         tx.query(format!(r#"insert $t isa tenant,has tenant_id "{tenant}",has name "TEST Mercury plugin",has status "active",has revision "initial";$b isa tenant,has tenant_id "{buyer}",has name "TEST buyer",has status "active",has revision "initial";$c isa bill_customer,has bill_key "{customer}",has name "TEST ONLY Mercury plugin",has bill_email "{recipient}",has bill_policy "manual",has bill_choice "manual",has bill_provider "mercury",has bill_bindings "{{}}",has bill_method_plugin "",has bill_payment_method "",has bill_consent "",has bill_revision "initial";(merchant:$t,buyer:$b,customer:$c) isa bill_account;$p isa bill_plan,has bill_key "{plan}",has name "TEST ONLY Mercury plugin invoice",has bill_amount 100,has bill_due_days 0,has bill_anchor {now},has bill_next {now},has bill_sequence 0,has bill_interval "once",has bill_status "active";(customer:$c,plan:$p) isa bill_plan_owner;"#)).await?;tx.commit().await?;
         ensure!(engine.enqueue_due(now).await?==1,"Invoice occurrence missing");

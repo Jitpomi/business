@@ -105,11 +105,10 @@ pub async fn import(
         let expiry = invitation["expires"]
             .as_i64()
             .context("Invalid invitation expiry")?;
-        let until = chrono::DateTime::from_timestamp(expiry, 0)
-            .context("Invitation expiry out of range")?
-            .naive_utc()
-            .format("%Y-%m-%dT%H:%M:%S%.6f")
-            .to_string();
+        let until = crate::clock::native_literal(
+            time::OffsetDateTime::from_unix_timestamp(expiry)
+                .context("Invitation expiry out of range")?,
+        );
         tx.query(format!("match $l isa account_invitation,has invitation_id {},has invitation_expires {expiry};not {{$l has invitation_valid_until $until;}};insert $l has invitation_valid_until {until};",invitation["id"])).await?;
     }
     tx.commit().await?;

@@ -214,14 +214,14 @@ async fn run() -> Result<()> {
 
         ensure!(seen.insert((tid, id)), "Duplicate membership");
         let start = s(u, "start")?;
-        chrono::NaiveDateTime::parse_from_str(start, "%Y-%m-%dT%H:%M:%S%.f")?;
+        server::clock::parse_native_utc(start)?;
         let mut end = String::new();
         for v in u["ends"]
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("Invalid end"))?
         {
             let date = v.as_str().ok_or_else(|| anyhow::anyhow!("Invalid end"))?;
-            chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H:%M:%S%.f")?;
+            server::clock::parse_native_utc(date)?;
             end.push_str(&format!(",has end_at {date}"));
         }
         out.query(format!(r#"match $t isa tenant,has tenant_id {};$u isa person,has identity_id {};insert (tenant:$t,member:$u) isa membership,has membership_role {},has start_at {start}{end};"#,q(tid),q(id),q(s(u,"role")?))).await?;

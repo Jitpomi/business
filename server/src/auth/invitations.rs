@@ -29,14 +29,12 @@ impl crate::services::authentication::authentication_service::PluginAuthenticati
             DogError::forbidden("Invitation unavailable or expired").into_anyhow()
         );
         let row = &rows[0];
-        let expires = chrono::NaiveDateTime::parse_from_str(
+        let expires = crate::clock::parse_native_utc(
             row["valid_until"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("Missing invitation expiry"))?,
-            "%Y-%m-%dT%H:%M:%S%.f",
         )?
-        .and_utc()
-        .timestamp();
+        .unix_timestamp();
         let runtime = self.financial.resolve(&ctx.tenant_id.0).await?;
         let mut token = id.clone();
         if let Some(local) = &self.plugins.local {

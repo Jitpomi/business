@@ -56,7 +56,9 @@ async fn due_discovery_preserves_history_future_jobs_and_missing_outboxes() -> R
         )
         .await?;
     ensure!(
-        due(chrono::Utc::now().timestamp()).await?.is_empty(),
+        due(time::OffsetDateTime::now_utc().unix_timestamp())
+            .await?
+            .is_empty(),
         "Workflow history started an idle pool"
     );
     let result = engine
@@ -78,7 +80,7 @@ async fn due_discovery_preserves_history_future_jobs_and_missing_outboxes() -> R
     ))
     .await?;
     tx.commit().await?;
-    let rows = due(chrono::Utc::now().timestamp()).await?;
+    let rows = due(time::OffsetDateTime::now_utc().unix_timestamp()).await?;
     ensure!(
         rows.len() == 1 && rows[0]["tenant"] == tenant,
         "Due run with a missing delivery was hidden"
@@ -91,13 +93,16 @@ async fn due_discovery_preserves_history_future_jobs_and_missing_outboxes() -> R
     ensure!(
         crate::storage::read(
             &state,
-            &discovery_query(Some(&tenant), chrono::Utc::now().timestamp())
+            &discovery_query(
+                Some(&tenant),
+                time::OffsetDateTime::now_utc().unix_timestamp()
+            )
         )
         .await?
         .is_empty(),
         "Discovery cursor repeated its tenant"
     );
-    let discovered = due(chrono::Utc::now().timestamp()).await?;
+    let discovered = due(time::OffsetDateTime::now_utc().unix_timestamp()).await?;
     ensure!(
         discovered.len() == 1,
         "Run and delivery duplicated their tenant: {discovered:?}"
@@ -122,7 +127,9 @@ async fn due_discovery_preserves_history_future_jobs_and_missing_outboxes() -> R
         "Completed delivery history disappeared"
     );
     ensure!(
-        due(chrono::Utc::now().timestamp()).await?.is_empty(),
+        due(time::OffsetDateTime::now_utc().unix_timestamp())
+            .await?
+            .is_empty(),
         "Completed history kept an idle namespace eligible"
     );
     let backend = backend::TypeDBBackend {
@@ -130,7 +137,7 @@ async fn due_discovery_preserves_history_future_jobs_and_missing_outboxes() -> R
         lease_duration: Duration::from_secs(30),
     };
     let ctx = QueueCtx::new(&tenant);
-    let future_at = chrono::Utc::now() + chrono::Duration::hours(1);
+    let future_at = dog_queue::QueueTimestamp::now() + time::Duration::hours(1);
     let future = backend
         .enqueue(
             ctx.clone(),
@@ -139,7 +146,9 @@ async fn due_discovery_preserves_history_future_jobs_and_missing_outboxes() -> R
         .await?;
     let before = backend.get_record(ctx.clone(), future.clone()).await?;
     ensure!(
-        due(chrono::Utc::now().timestamp()).await?.is_empty(),
+        due(time::OffsetDateTime::now_utc().unix_timestamp())
+            .await?
+            .is_empty(),
         "Future work started an early pool"
     );
     ensure!(
@@ -176,7 +185,7 @@ async fn retained_checkpoint_discovers_only_due_work() -> Result<()> {
     let start = std::time::Instant::now();
     let due = crate::storage::read(
         &state,
-        &discovery_query(None, chrono::Utc::now().timestamp()),
+        &discovery_query(None, time::OffsetDateTime::now_utc().unix_timestamp()),
     )
     .await?;
     let new_ms = start.elapsed().as_millis();
