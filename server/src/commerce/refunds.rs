@@ -217,7 +217,19 @@ impl Engine {
             } else {
                 subject
             };
-            self.write(format!("{} let $enabled=cfg_notice_enabled($i,'refund');$enabled==true;not {{$n isa bill_notice,has bill_key {};}};select $t,$i;distinct;insert $n isa bill_notice,has bill_key {},has bill_status 'sending',has bill_updated {at};(invoice:$i,notice:$n) isa bill_notice_owner;fetch {{'id':$n.bill_key}};",self.invoice_match(invoice)?,q(&key),q(&key))).await?;
+            let claim = self.write(format!("{} let $enabled=cfg_notice_enabled($i,'refund');$enabled==true;not {{$n isa bill_notice,has bill_key {};}};select $t,$i;distinct;insert $n isa bill_notice,has bill_key {},has bill_status 'sending',has bill_updated {at};(invoice:$i,notice:$n) isa bill_notice_owner;fetch {{'id':$n.bill_key}};",self.invoice_match(invoice)?,q(&key),q(&key))).await;
+            if let Err(error) = claim {
+                // The Stripe webhook and the submitting request may both see the
+                // receipt as due. Only the transaction that owns the claim sends.
+                let existing = self.read(format!(
+                    "{} (invoice:$i,notice:$n) isa bill_notice_owner;$n has bill_key {};fetch {{'id':$n.bill_key}};",
+                    self.invoice_match(invoice)?, q(&key)
+                )).await?;
+                if existing.len() == 1 {
+                    continue;
+                }
+                return Err(error);
+            }
             let result = self
                 .runtime
                 .send(Message {
