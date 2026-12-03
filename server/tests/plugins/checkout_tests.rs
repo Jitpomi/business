@@ -19,6 +19,23 @@ struct CheckoutBank {
 }
 #[async_trait]
 impl FinancialPlugin for CheckoutBank {
+    fn brand(&self) -> Option<&'static str> {
+        Some("stripe")
+    }
+    async fn webhook(
+        &self,
+        headers: &HashMap<String, String>,
+        body: &[u8],
+    ) -> std::result::Result<Option<InvoiceObservation>, WebhookError> {
+        if headers.get("x-fixture-signature").map(String::as_str) != Some("accepted") {
+            return Err(WebhookError::Unauthorized);
+        }
+        let external = std::str::from_utf8(body).map_err(|_| WebhookError::Invalid)?;
+        self.observe_invoice(external)
+            .await
+            .map(Some)
+            .map_err(|_| WebhookError::Unavailable)
+    }
     fn currencies(&self) -> &[&str] {
         &["USD", "JPY"]
     }
@@ -295,10 +312,26 @@ async fn checkout_gateway_scenario(scenario: Scenario) -> Result<()> {
    std::fs::write(&config_file,serde_json::to_vec(&config)?)?;
    bridge(&config_file,"invoice-open").await?;
    let external=bank.base.invoices.lock().unwrap().iter().find(|(_,v)|v.invoice_id==id).map(|(k,_)|k.clone()).context("Sandbox provider invoice")?;
-   for (status,phase) in [(InvoiceState::Processing,"invoice-processing"),(InvoiceState::Paid,"invoice-paid")]{
-    bank.base.invoices.lock().unwrap().get_mut(&external).context("Sandbox provider invoice")?.state=status;
-    bridge(&config_file,phase).await?;
+   bank.base.invoices.lock().unwrap().get_mut(&external).context("Sandbox provider invoice")?.state=InvoiceState::Processing;
+   bridge(&config_file,"invoice-processing").await?;
+   bank.base.invoices.lock().unwrap().get_mut(&external).context("Sandbox provider invoice")?.state=InvoiceState::Paid;
+   // The signed account endpoint belongs to a different tenant and uses a
+   // different plugin ID than the tenant that issued this invoice.
+   let mut webhook_registry=TenantRegistry::default();
+   let mut account_runtime=TenantRuntime::new(outsider.clone(),true);
+   account_runtime.register("stripe",bank.clone())?;
+   webhook_registry.register(account_runtime)?;
+   webhook_registry.register((*attester.runtime).clone())?;
+   let webhook=server::billing::http::managed_router(state.clone(),Arc::new(webhook_registry),Some(outsider.clone()))?;
+   use tower::ServiceExt;
+   use axum::{body::Body,http::Request};
+   let status_query=format!("{} fetch {{'status':$i.bill_status}};",attester.invoice_match(id)?);
+   for (signature,expected,stored) in [("invalid",401,"processing"),("accepted",200,"paid"),("accepted",200,"paid")] {
+    let response=webhook.clone().oneshot(Request::post("/webhooks/stripe").header("x-fixture-signature",signature).body(Body::from(external.clone()))?).await?;
+    ensure!(response.status().as_u16()==expected,"Unexpected webhook response");
+    ensure!(attester.read(status_query.clone()).await?[0]["status"]==stored,"Unexpected persisted settlement");
    }
+   bridge(&config_file,"invoice-paid").await?;
    return Ok(());
   }
   let worker=server::background::spawn_all((*template).clone());

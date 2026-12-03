@@ -21,6 +21,7 @@ async fn webhook(
     Path(plugin_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
+    sandbox_account: Option<&ManagedIngress>,
 ) -> Result<Json<Value>, StatusCode> {
     let plugin = state
         .engine
@@ -42,11 +43,19 @@ async fn webhook(
             crate::finance::WebhookError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         })?;
         if let Some(observation) = observation {
-            state
-                .engine
-                .apply_observation(&observation.invoice_id, &plugin_id, &observation)
-                .await
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            if let Some(ingress) = sandbox_account.filter(|_| {
+                state.engine.runtime.sandbox
+                    && plugin_id == "stripe"
+                    && plugin.brand() == Some("stripe")
+            }) {
+                ingress.reconcile_sandbox_invoice(&observation).await?;
+            } else {
+                state
+                    .engine
+                    .apply_observation(&observation.invoice_id, &plugin_id, &observation)
+                    .await
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            }
         }
         Ok::<_, StatusCode>(Json(json!({"received":true})))
     })
@@ -136,6 +145,52 @@ struct ManagedIngress {
     accounts: Arc<tokio::sync::Semaphore>,
 }
 impl ManagedIngress {
+    // The primary test Stripe account is shared by sandbox merchants. The signed
+    // event and the primary account's API observation identify the exact invoice.
+    // Re-read it with the issuing connection before changing Business state.
+    async fn reconcile_sandbox_invoice(
+        &self,
+        observation: &crate::finance::InvoiceObservation,
+    ) -> Result<(), StatusCode> {
+        let invoice = super::billing_schema::id(&observation.invoice_id)
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let q = super::billing_schema::quoted;
+        let rows = crate::storage::read(&self.state, &format!(
+            r#"match $i isa bill_invoice,has bill_key {},has bill_external_id {},has bill_provider $provider;
+            (plan:$p,invoice:$i) isa bill_invoice_owner;(customer:$c,plan:$p) isa bill_plan_owner;
+            (merchant:$t,customer:$c) isa bill_account;$t has status "active";
+            not {{(invoice:$i,notice:$archive) isa bill_notice_owner;$archive has bill_status "imported-history";}};
+            fetch {{"merchant":$t.tenant_id,"provider":$provider}};"#,
+            q(&invoice), q(&observation.external_id)
+        )).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let row = match rows.as_slice() {
+            [] => return Ok(()),
+            [row] => row,
+            _ => return Err(StatusCode::SERVICE_UNAVAILABLE),
+        };
+        let merchant = row["merchant"]
+            .as_str()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let provider = row["provider"]
+            .as_str()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let destination = self.tenant(merchant).await?.engine;
+        if !destination.runtime.sandbox {
+            return Ok(());
+        }
+        let plugin = destination
+            .runtime
+            .financial(provider)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if plugin.brand() != Some("stripe") {
+            return Ok(());
+        }
+        destination
+            .reconcile(&invoice)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    }
+
     async fn tenant(&self, id: &str) -> Result<Ingress, StatusCode> {
         let id = super::billing_schema::id(id).map_err(|_| StatusCode::NOT_FOUND)?;
         let runtime = self
@@ -192,6 +247,7 @@ async fn managed_webhook(
         Path(plugin),
         headers,
         body,
+        None,
     )
     .await
 }
@@ -226,7 +282,14 @@ async fn primary_webhook(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, StatusCode> {
-    managed_webhook(State(s), Path((t, plugin)), headers, body).await
+    webhook(
+        State(s.tenant(&t).await?),
+        Path(plugin),
+        headers,
+        body,
+        Some(&s),
+    )
+    .await
 }
 async fn primary_onboarding(
     State((s, t)): State<(ManagedIngress, String)>,
