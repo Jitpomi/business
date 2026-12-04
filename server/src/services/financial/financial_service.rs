@@ -51,6 +51,22 @@ impl DogService<Value, BusinessParams> for FinancialService {
     ) -> Result<Value> {
         let actor = actor(ctx, &params)?;
         let action = super::financial_schema::action(&data)?;
+        if matches!(
+            action,
+            "journal_post"
+                | "journal_trial_balance"
+                | "journal_profit_and_loss"
+                | "journal_balance_sheet"
+        ) {
+            return crate::finance::journal::operation(
+                &self.access.state,
+                &ctx.tenant_id.0,
+                &actor,
+                action,
+                &data,
+            )
+            .await;
+        }
         if action == "checkout_configuration" {
             let e = self.access.owner_engine(ctx, &actor).await?;
             return Ok(json!({"plugins":e.attest_checkout_plugins().await?}));

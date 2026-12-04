@@ -1,0 +1,17 @@
+define
+attribute journal_source, value string;
+attribute journal_payload, value string;
+attribute journal_day, value integer;
+attribute journal_actor, value string;
+attribute journal_recorded_at, value datetime;
+attribute journal_key, value string;
+entity journal_posting, owns journal_key @key, owns journal_source @card(1), owns journal_payload @card(1), owns journal_day @card(1), owns journal_actor @card(1), owns journal_recorded_at @card(1);
+relation journal_owner, relates company @card(1), relates posting @card(1);
+tenant plays journal_owner:company;
+journal_posting plays journal_owner:posting @card(1);
+attribute journal_account_key, value string;
+attribute journal_account_class, value string @values("asset","liability","equity","income","expense");
+entity journal_account, owns journal_account_key @key, owns journal_account_class @card(1);
+relation journal_account_owner, relates company @card(1), relates account @card(1);
+tenant plays journal_account_owner:company;
+journal_account plays journal_account_owner:account @card(1);

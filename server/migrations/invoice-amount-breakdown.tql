@@ -1,0 +1,29 @@
+# Apply using transaction source in a schema transaction, then commit.
+# Apply before deploying Business and the account portal. Legacy plans need no backfill.
+define
+attribute bill_subtotal, value integer @range(0..99999999);
+attribute bill_discount, value integer @range(0..99999999);
+attribute bill_service_fee, value integer @range(0..99999999);
+attribute bill_tax, value integer @range(0..99999999);
+entity bill_plan,
+  owns bill_subtotal @card(0..1), owns bill_discount @card(0..1), owns bill_service_fee @card(0..1), owns bill_tax @card(0..1);
+fun bill_plan_amounts_valid($p: bill_plan) -> boolean:
+  match
+    {not {$p has bill_subtotal $legacy_subtotal;}; not {$p has bill_discount $legacy_discount;};
+     not {$p has bill_service_fee $legacy_fee;}; not {$p has bill_tax $legacy_tax;};}
+    or {$p has bill_subtotal $subtotal, has bill_discount $discount, has bill_service_fee $fee, has bill_tax $tax, has bill_amount $amount;
+        $subtotal > 0; $discount <= $subtotal;
+        let $calculated = $subtotal - $discount + $fee + $tax; $amount == $calculated;};
+  return check;
+
+end;
+
+redefine
+fun create_bill_plan($tenant: string, $actor: string, $now: datetime, $p: bill_plan) -> boolean:
+  match (customer:$c,plan:$p) isa bill_plan_owner; $c isa bill_customer;
+    $t isa tenant, has tenant_id == $tenant; $i isa person, has identity_id == $actor;
+    let $owner=bill_seller($i,$t,$c,$now); $owner==true;
+    let $safe=bill_unconsented($c); $safe==true;
+    let $valid=bill_plan_amounts_valid($p); $valid==true;
+    $p has bill_status "active", has bill_sequence 0, has bill_anchor $anchor, has bill_next == $anchor;
+  return check;

@@ -252,8 +252,36 @@ impl Engine {
         if row["transition"] != true {
             return Ok(());
         }
-        self.write(format!(r#"{} $i has bill_status {};$c has bill_bindings {};let $allowed=bill_observation_transition($i,"{status}");$allowed==true;select $t,$i;distinct;update $i has bill_status "{status}",has bill_external_id {},has bill_url {},has bill_updated {now};fetch {{"id":$i.bill_key}};"#,self.invoice_match(id)?,schema::quoted(string(row,"status")?),schema::quoted(string(row,"bindings")?),schema::quoted(external),schema::quoted(url))).await?;
+        let (journal_guards, journal_stages) = self.invoice_journal(id, status, now).await?;
+        self.write(format!(r#"{} $i has bill_status {};$c has bill_bindings {};let $allowed=bill_observation_transition($i,"{status}");$allowed==true;{journal_guards}select $t,$i;distinct;update $i has bill_status "{status}",has bill_external_id {},has bill_url {},has bill_updated {now};{journal_stages}fetch {{"id":$i.bill_key}};"#,self.invoice_match(id)?,schema::quoted(string(row,"status")?),schema::quoted(string(row,"bindings")?),schema::quoted(external),schema::quoted(url))).await?;
+        if row["status"] != status || row["url"] != url.as_str() {
+            self.signal_invoice_change(self.invoice_match(id)?);
+        }
         Ok(())
+    }
+    pub(crate) fn signal_invoice_change(&self, invoice_scope: String) {
+        if !crate::channels::has_invoice_subscribers() {
+            return;
+        }
+        crate::channels::invoice_changed(&self.merchant);
+        static BUYER_LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+        let Ok(permit) = BUYER_LOOKUPS.try_acquire() else {
+            return;
+        };
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let buyers = engine.read(format!(
+                "{invoice_scope} (merchant:$t,customer:$c,buyer:$buyer) isa bill_account;fetch {{'tenant':$buyer.tenant_id}};"
+            )).await;
+            if let Ok(buyers) = buyers {
+                for tenant in buyers.iter().filter_map(|row| row["tenant"].as_str()) {
+                    if tenant != engine.merchant {
+                        crate::channels::invoice_changed(tenant);
+                    }
+                }
+            }
+        });
     }
     pub async fn validate_observation(
         &self,
@@ -270,7 +298,7 @@ impl Engine {
                 "Unsafe payment destination"
             );
         }
-        let rows=self.read(format!(r#"{} let $valid=bill_observation_matches($i,{},{},{},{},{});$valid==true;let $transition=bill_observation_transition($i,{});fetch {{"bindings":$c.bill_bindings,"status":$i.bill_status,"transition":$transition}};"#,self.invoice_match(id)?,schema::quoted(&value.invoice_id),schema::quoted(plugin_id),schema::quoted(&value.external_id),value.amount_minor,schema::quoted(&value.currency),schema::quoted(value.state.as_str()))).await?;
+        let rows=self.read(format!(r#"{} let $valid=bill_observation_matches($i,{},{},{},{},{});$valid==true;let $transition=bill_observation_transition($i,{});fetch {{"bindings":$c.bill_bindings,"status":$i.bill_status,"url":$i.bill_url,"transition":$transition}};"#,self.invoice_match(id)?,schema::quoted(&value.invoice_id),schema::quoted(plugin_id),schema::quoted(&value.external_id),value.amount_minor,schema::quoted(&value.currency),schema::quoted(value.state.as_str()))).await?;
         ensure!(rows.len() == 1, "Invoice missing");
         let row = &rows[0];
         // Customer reference decoding is a provider-binding attestation. Domain

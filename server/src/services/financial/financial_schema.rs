@@ -16,6 +16,10 @@ pub fn action(data: &Value) -> Result<&str> {
                 | "setup_method"
                 | "confirm_method"
                 | "detach_method"
+                | "journal_post"
+                | "journal_trial_balance"
+                | "journal_profit_and_loss"
+                | "journal_balance_sheet"
         ),
         dog_core::DogError::bad_request("Unsupported financial plugin operation").into_anyhow()
     );

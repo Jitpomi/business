@@ -233,6 +233,7 @@ async fn notification_plugin_is_independent_of_financial_connections() -> Result
             to: "test@example.invalid".into(),
             subject: "Test".into(),
             text: "Body".into(),
+            html: None,
             key: "one".into(),
         })
         .await?;
@@ -246,6 +247,7 @@ async fn notification_plugin_is_independent_of_financial_connections() -> Result
                 to: "other@example.invalid".into(),
                 subject: "Test".into(),
                 text: "Body".into(),
+                html: None,
                 key: "two".into()
             })
             .await

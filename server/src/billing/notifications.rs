@@ -28,7 +28,7 @@ impl Engine {
         }
         let now = crate::clock::unix_seconds();
         let interval = self.runtime.reminder_days;
-        let rows=self.read(format!(r#"{} let $kind,$bucket=cfg_notice_decision($i,{now},{interval});fetch {{"email":$c.bill_email,"description":$i.name,"amount":$i.bill_amount,"currency":bill_invoice_currency($i),"due":$i.bill_next,"status":$i.bill_status,"url":$i.bill_url,"kind":$kind,"bucket":$bucket}};"#,self.invoice_match(id)?)).await?;
+        let rows=self.read(format!(r#"{} let $kind,$bucket=cfg_notice_decision($i,{now},{interval});fetch {{"email":$c.bill_email,"customer":$c.name,"merchant":$t.name,"description":$i.name,"amount":$i.bill_amount,"currency":bill_invoice_currency($i),"due":$i.bill_next,"status":$i.bill_status,"url":$i.bill_url,"kind":$kind,"bucket":$bucket,"breakdown":[match $p has bill_subtotal $subtotal,has bill_discount $discount,has bill_service_fee $fee,has bill_tax $tax;fetch {{"subtotal":$subtotal,"discount":$discount,"service_fee":$fee,"tax":$tax}};],"checkout_breakdown":[match (plan:$p,order:$order) isa commerce_execution;let $subtotal,$discount,$tax,$total=cx_totals($order);$i has bill_amount == $total;let $shipping=$total - $subtotal + $discount - $tax;fetch {{"subtotal":$subtotal,"discount":$discount,"shipping":$shipping,"tax":$tax}};]}};"#,self.invoice_match(id)?)).await?;
         let Some(row) = rows.first() else {
             return Ok(0);
         };
@@ -61,30 +61,66 @@ impl Engine {
         let description = string(row, "description")?;
         let url = string(row, "url")?;
         let due = time::OffsetDateTime::from_unix_timestamp(due)?;
-        let (subject, body) = if kind == "receipt" {
-            ("Payment received",format!("Thank you. Your invoice {id} for {description} is marked paid.\nAmount: {amount}\nView your invoice: {url}\n"))
-        } else {
-            (if now>=due.unix_timestamp() {"Payment reminder"} else {"Your invoice"},format!("Your invoice {id} for {description} is {}.\nAmount: {amount}\nDue: {} UTC\nView and pay securely: {url}\nIf you need more time, please contact us. If payment is already processing, no further action is needed.\n",if now>=due.unix_timestamp(){"due"}else{"ready"},due.date()))
-        };
         let due_text = due.format(time::macros::format_description!(
             "[year]-[month]-[day] [hour]:[minute] UTC"
         ))?;
         let values = std::collections::BTreeMap::from([
             ("invoice_id", id.to_owned()),
             ("description", description.to_owned()),
-            ("amount", amount),
+            ("amount", amount.clone()),
             ("due_at", due_text),
             ("url", url.to_owned()),
             ("refund_id", String::new()),
         ]);
-        let (subject, body) = self
-            .checkout_message(id, category, values, (subject.to_owned(), body))
-            .await?;
-        let subject = if !self.runtime.sandbox {
-            subject.to_owned()
-        } else {
-            format!("[TEST — no real payment] {subject}")
-        };
+        let custom = self.checkout_message(id, category, values).await?;
+        let due_date = due.format(time::macros::format_description!(
+            "[month repr:short] [day padding:none], [year]"
+        ))?;
+        let mut breakdown = Vec::new();
+        if let Some(parts) = row["breakdown"]
+            .get(0)
+            .or_else(|| row["checkout_breakdown"].get(0))
+        {
+            for (key, label) in [
+                ("subtotal", "Subtotal"),
+                ("discount", "Discount"),
+                ("service_fee", "Service fee"),
+                ("shipping", "Shipping"),
+                ("tax", "Tax"),
+            ] {
+                if let Some(value) = parts[key].as_i64().filter(|value| *value > 0) {
+                    let formatted = crate::finance::display_money(string(row, "currency")?, value)?;
+                    breakdown.push((
+                        label,
+                        if key == "discount" {
+                            format!("−{formatted}")
+                        } else {
+                            formatted
+                        },
+                    ));
+                }
+            }
+            if let Some(tax) = parts["tax"].as_i64().filter(|value| *value > 0) {
+                let before_tax = number(row, "amount")? - tax;
+                let formatted =
+                    crate::finance::display_money(string(row, "currency")?, before_tax)?;
+                breakdown.insert(breakdown.len() - 1, ("Total before tax", formatted));
+            }
+        }
+        let (subject, text, html) = super::email::BillingEmail {
+            kind: category,
+            merchant: row["merchant"].as_str().unwrap_or("JITPOMI"),
+            customer: row["customer"].as_str().unwrap_or(""),
+            description,
+            amount: &amount,
+            due: (category != "receipt").then_some(due_date.as_str()),
+            breakdown: &breakdown,
+            invoice_ref: id,
+            refund_ref: None,
+            hosted_url: url,
+            sandbox: self.runtime.sandbox,
+        }
+        .render(custom);
         self.write(format!(r#"{} let $kind,$bucket=cfg_notice_decision($i,{now},{interval});$kind=={};$bucket=={bucket};not {{$n isa bill_notice,has bill_key {};}};select $t,$i;distinct;
    insert $n isa bill_notice,has bill_key {},has bill_status "sending",has bill_updated {now};(invoice:$i,notice:$n) isa bill_notice_owner;fetch {{"id":$n.bill_key}};"#,self.invoice_match(id)?,quoted(category),quoted(&key),quoted(&key))).await?;
         let result = self
@@ -92,7 +128,8 @@ impl Engine {
             .send(crate::finance::Message {
                 to: recipient.into(),
                 subject,
-                text: body,
+                text,
+                html: Some(html),
                 key: key.clone(),
             })
             .await;

@@ -75,6 +75,7 @@ impl AccountLifecycle {
                 to: email.into(),
                 subject: subject.into(),
                 text: body,
+                html: None,
                 key: format!("account-reset-{}", digest(token)),
             })
             .await?;

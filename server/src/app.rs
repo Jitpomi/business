@@ -155,6 +155,10 @@ pub fn router(http: DogHttpService<Value, BusinessParams>) -> axum::Router {
                 )
             }),
         )
+        .route(
+            "/invoice-events",
+            axum::routing::get(crate::channels::invoice_events),
+        )
         .route("/health", axum::routing::get(|| async { "ok" }))
 }
 

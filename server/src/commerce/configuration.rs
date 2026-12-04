@@ -1,10 +1,16 @@
 //! Presentation templates are data; authorization and delivery decisions stay in TypeDB.
 use crate::billing::{
     billing_schema::quoted,
+    email::EmailTemplate,
     engine::{string, Engine},
 };
 use anyhow::{ensure, Context, Result};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
+
+static DEFAULT_CHECKOUT_MESSAGES: LazyLock<serde_json::Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../public/checkout-configuration.json"))
+        .expect("Embedded checkout configuration is valid JSON")
+});
 
 pub fn render(template: &str, values: &BTreeMap<&str, String>) -> Result<String> {
     let tokens = regex::Regex::new(r"\{([^{}]+)\}")?;
@@ -29,12 +35,11 @@ impl Engine {
         invoice: &str,
         kind: &str,
         mut values: BTreeMap<&str, String>,
-        fallback: (String, String),
-    ) -> Result<(String, String)> {
-        let rows=self.read(format!(r#"{} let $configuration in cfg_invoice_profile($i);(configuration:$configuration,message:$message) isa commerce_message_owner;$message has cfg_message_kind {};fetch {{"subject":$message.cfg_message_subject,"text":$message.cfg_message_text,"merchant":$configuration.cfg_brand,"support":$configuration.cfg_support,"timezone":$configuration.cfg_timezone,"due":$i.bill_next}};"#,self.invoice_match(invoice)?,quoted(kind))).await?;
+    ) -> Result<Option<EmailTemplate>> {
+        let rows=self.read(format!(r#"{} let $configuration in cfg_invoice_profile($i);(configuration:$configuration,message:$message) isa commerce_message_owner;$message has cfg_message_kind {};fetch {{"subject":$message.cfg_message_subject,"text":$message.cfg_message_text,"merchant":$configuration.cfg_brand,"logo":$configuration.cfg_logo,"accent":$configuration.cfg_accent,"font":$configuration.cfg_font,"support":$configuration.cfg_support,"timezone":$configuration.cfg_timezone,"due":$i.bill_next}};"#,self.invoice_match(invoice)?,quoted(kind))).await?;
         ensure!(rows.len() <= 1, "Ambiguous checkout template");
         let Some(row) = rows.first() else {
-            return Ok(fallback);
+            return Ok(None);
         };
         values.insert("merchant", string(row, "merchant")?.into());
         values.insert("support", string(row, "support")?.into());
@@ -57,18 +62,22 @@ impl Engine {
             !subject.contains(['\r', '\n']),
             "Invalid notification subject"
         );
-        let text = render(string(row, "text")?, &values)?;
-        // Tenant copy cannot remove the independently verified amount and record identity.
-        Ok((
+        let template = string(row, "text")?;
+        // The default message predates the structured email and repeats its facts.
+        let default = DEFAULT_CHECKOUT_MESSAGES["messages"][kind]["text"].as_str();
+        let note = if default.is_some_and(|default| template.trim() == default.trim()) {
+            String::new()
+        } else {
+            render(template, &values)?
+        };
+        Ok(Some(EmailTemplate {
             subject,
-            format!(
-                "{text}\n\nVerified payment record\nInvoice: {}\nAmount: {}\nRefund: {}\n{}",
-                values.get("invoice_id").context("invoice")?,
-                values.get("amount").context("amount")?,
-                values.get("refund_id").context("refund")?,
-                fallback.1
-            ),
-        ))
+            note,
+            brand: string(row, "merchant")?.into(),
+            logo: row["logo"].as_str().unwrap_or_default().into(),
+            accent: row["accent"].as_str().unwrap_or_default().into(),
+            font: row["font"].as_str().unwrap_or_default().into(),
+        }))
     }
 }
 #[cfg(test)]

@@ -47,7 +47,7 @@ impl crate::services::authentication::authentication_service::PluginAuthenticati
             local.issue(&digest,&json!({"kind":"invite","email":row["email"],"target":row["target"],"version":row["revision"],"invitation":id,"expires":expires}))?;
         }
         let managed = self.plugins.local.is_none();
-        let delivered=runtime.send(crate::finance::Message{to:row["email"].as_str().unwrap().into(),subject:format!("{}Your JITPOMI invitation",if runtime.sandbox{"[TEST] "}else{""}),text:format!("You’re invited to work with JITPOMI. {}\n\nhttps://jitpomi.com/account/#invite={token}\n\nThis invitation expires in 48 hours. Need a hand? Reply and we’ll help.",if managed{"Sign in with your own account to accept."}else{"Use your own existing password, or choose one for your new account."}),key:format!("invitation-{id}")}).await.is_ok();
+        let delivered=runtime.send(crate::finance::Message{to:row["email"].as_str().unwrap().into(),subject:format!("{}Your JITPOMI invitation",if runtime.sandbox{"[TEST] "}else{""}),text:format!("You’re invited to work with JITPOMI. {}\n\nhttps://jitpomi.com/account/#invite={token}\n\nThis invitation expires in 48 hours. Need a hand? Reply and we’ll help.",if managed{"Sign in with your own account to accept."}else{"Use your own existing password, or choose one for your new account."}),html:None,key:format!("invitation-{id}")}).await.is_ok();
         Ok(
             json!({"invitation_id":id,"token":token,"authentication":{"flow":if managed{"provider"}else{"local"}},"delivery":{"status":if delivered{"accepted"}else{"unconfirmed"}},"expires_at":expires}),
         )

@@ -274,6 +274,7 @@ impl Connector for Builtin {
                     to: to.into(),
                     subject: text(&input, "subject")?.into(),
                     text: text(&input, "text")?.into(),
+                    html: None,
                     key: ctx.key.clone(),
                 })
                 .await?;

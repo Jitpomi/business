@@ -7,7 +7,11 @@ use crate::finance::{Message, RefundObservation, RefundState, RefundWebhook};
 use anyhow::{ensure, Result};
 impl Engine {
     fn refund_match(&self, id: &str) -> String {
-        format!("{} (merchant:$t,customer:$c) isa bill_account;(customer:$c,plan:$p) isa bill_plan_owner;(plan:$p,invoice:$i) isa bill_invoice_owner;(invoice:$i,request:$r) isa commerce_refund_owner;$r has cx_id {};",self.prefix(),q(id))
+        format!(
+            "{} (merchant:$t,customer:$c) isa bill_account;(customer:$c,plan:$p) isa bill_plan_owner;(plan:$p,invoice:$i) isa bill_invoice_owner;(invoice:$i,request:$r) isa commerce_refund_owner;$r has cx_id {};",
+            self.prefix(),
+            q(id)
+        )
     }
     pub async fn process_refunds(&self) -> Result<usize> {
         self.process_selected_refunds(None).await
@@ -176,6 +180,8 @@ impl Engine {
             if recorded.len() != 1 {
                 return Err(error);
             }
+        } else {
+            self.signal_invoice_change(self.refund_match(id));
         }
         Ok(())
     }
@@ -186,7 +192,7 @@ impl Engine {
         let scope = request
             .map(|id| format!("$r has cx_id {};", q(id)))
             .unwrap_or_default();
-        let rows=self.read(format!("{} (merchant:$t,customer:$c) isa bill_account;(customer:$c,plan:$p) isa bill_plan_owner;(plan:$p,invoice:$i) isa bill_invoice_owner;(invoice:$i,request:$r) isa commerce_refund_owner;{scope}$r has cx_refund_status 'succeeded',has cx_id $id;let $enabled=cfg_notice_enabled($i,'refund');$enabled==true;let $key=$id+'-refund-receipt';not {{$n isa bill_notice,has bill_key == $key;}};select $r,$i,$c,$key;limit 10;fetch {{'id':$r.cx_id,'invoice':$i.bill_key,'amount':$r.cx_amount,'currency':bill_invoice_currency($i),'email':$c.bill_email}};",self.prefix())).await?;
+        let rows=self.read(format!("{} (merchant:$t,customer:$c) isa bill_account;(customer:$c,plan:$p) isa bill_plan_owner;(plan:$p,invoice:$i) isa bill_invoice_owner;(invoice:$i,request:$r) isa commerce_refund_owner;{scope}$r has cx_refund_status 'succeeded',has cx_id $id;let $enabled=cfg_notice_enabled($i,'refund');$enabled==true;let $key=$id+'-refund-receipt';not {{$n isa bill_notice,has bill_key == $key;}};select $r,$i,$c,$t,$key;limit 10;fetch {{'id':$r.cx_id,'invoice':$i.bill_key,'amount':$r.cx_amount,'currency':bill_invoice_currency($i),'email':$c.bill_email,'merchant':$t.name,'customer':$c.name,'description':$i.name,'url':$i.bill_url}};",self.prefix())).await?;
         for row in rows {
             let key = format!("{}-refund-receipt", string(&row, "id")?);
             let recipient = string(&row, "email")?;
@@ -202,21 +208,27 @@ impl Engine {
                 crate::finance::display_money(string(&row, "currency")?, number(&row, "amount")?)?;
             let values = std::collections::BTreeMap::from([
                 ("invoice_id", invoice.to_owned()),
-                ("description", String::new()),
+                ("description", string(&row, "description")?.into()),
                 ("amount", amount.clone()),
                 ("due_at", String::new()),
-                ("url", String::new()),
+                ("url", row["url"].as_str().unwrap_or_default().into()),
                 ("refund_id", string(&row, "id")?.to_owned()),
             ]);
-            let fallback=("Refund confirmed".into(),format!("Your refund of {amount} for invoice {invoice} is confirmed by the payment provider. Request: {}.",string(&row,"id")?));
-            let (subject, text) = self
-                .checkout_message(invoice, "refund", values, fallback)
-                .await?;
-            let subject = if self.runtime.sandbox {
-                format!("[TEST — no real payment] {subject}")
-            } else {
-                subject
-            };
+            let custom = self.checkout_message(invoice, "refund", values).await?;
+            let (subject, text, html) = crate::billing::email::BillingEmail {
+                kind: "refund",
+                merchant: row["merchant"].as_str().unwrap_or("JITPOMI"),
+                customer: row["customer"].as_str().unwrap_or(""),
+                description: string(&row, "description")?,
+                amount: &amount,
+                due: None,
+                invoice_ref: invoice,
+                breakdown: &[],
+                refund_ref: Some(string(&row, "id")?),
+                hosted_url: row["url"].as_str().unwrap_or_default(),
+                sandbox: self.runtime.sandbox,
+            }
+            .render(custom);
             let claim = self.write(format!("{} let $enabled=cfg_notice_enabled($i,'refund');$enabled==true;not {{$n isa bill_notice,has bill_key {};}};select $t,$i;distinct;insert $n isa bill_notice,has bill_key {},has bill_status 'sending',has bill_updated {at};(invoice:$i,notice:$n) isa bill_notice_owner;fetch {{'id':$n.bill_key}};",self.invoice_match(invoice)?,q(&key),q(&key))).await;
             if let Err(error) = claim {
                 // The Stripe webhook and the submitting request may both see the
@@ -237,6 +249,7 @@ impl Engine {
                     key: key.clone(),
                     subject,
                     text,
+                    html: Some(html),
                 })
                 .await;
             let status = result

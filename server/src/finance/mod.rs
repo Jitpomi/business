@@ -232,6 +232,7 @@ pub struct Message {
     pub to: String,
     pub subject: String,
     pub text: String,
+    pub html: Option<String>,
     pub key: String,
 }
 #[async_trait]
@@ -410,3 +411,7 @@ pub fn display_money(currency: &str, amount: i64) -> Result<String> {
         _ => bail!("Unsupported currency"),
     }
 }
+
+mod billing_journal;
+pub(crate) mod journal;
+pub mod ledger;

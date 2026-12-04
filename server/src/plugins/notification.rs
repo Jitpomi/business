@@ -28,8 +28,19 @@ impl Resend {
 #[async_trait]
 impl NotificationPlugin for Resend {
     async fn send(&self, m: &Message) -> Result<String> {
-        let response=self.http.post("https://api.resend.com/emails").bearer_auth(&self.token)
-            .header("Idempotency-Key",&m.key).json(&serde_json::json!({"from":self.from,"to":[m.to],"subject":m.subject,"text":m.text})).send().await?;
+        let mut payload =
+            serde_json::json!({"from":self.from,"to":[m.to],"subject":m.subject,"text":m.text});
+        if let Some(html) = &m.html {
+            payload["html"] = serde_json::Value::String(html.clone());
+        }
+        let response = self
+            .http
+            .post("https://api.resend.com/emails")
+            .bearer_auth(&self.token)
+            .header("Idempotency-Key", &m.key)
+            .json(&payload)
+            .send()
+            .await?;
         ensure!(
             response.status().is_success(),
             "Email send outcome requires reconciliation"
