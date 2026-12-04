@@ -203,14 +203,18 @@ impl Engine {
         for row in rows {
             let key = format!("{}-refund-receipt", string(&row, "id")?);
             let recipient = string(&row, "email")?;
-            if let Err(error) = self.runtime.validate_delivery(recipient) {
-                if request.is_some() && self.runtime.sandbox {
-                    continue;
-                }
-                return Err(error);
-            }
             let at = crate::clock::unix_seconds();
             let invoice = string(&row, "invoice")?;
+            if let Err(error) = self.runtime.validate_delivery(recipient) {
+                if !self.runtime.sandbox {
+                    return Err(error);
+                }
+                if request.is_none() {
+                    self.claim_refund_notice(invoice, &key, "suppressed", at)
+                        .await?;
+                }
+                continue;
+            }
             let amount =
                 crate::finance::display_money(string(&row, "currency")?, number(&row, "amount")?)?;
             let values = std::collections::BTreeMap::from([
@@ -236,18 +240,11 @@ impl Engine {
                 sandbox: self.runtime.sandbox,
             }
             .render(custom);
-            let claim = self.write(format!("{} let $enabled=cfg_notice_enabled($i,'refund');$enabled==true;not {{$n isa bill_notice,has bill_key {};}};select $t,$i;distinct;insert $n isa bill_notice,has bill_key {},has bill_status 'sending',has bill_updated {at};(invoice:$i,notice:$n) isa bill_notice_owner;fetch {{'id':$n.bill_key}};",self.invoice_match(invoice)?,q(&key),q(&key))).await;
-            if let Err(error) = claim {
-                // The Stripe webhook and the submitting request may both see the
-                // receipt as due. Only the transaction that owns the claim sends.
-                let existing = self.read(format!(
-                    "{} (invoice:$i,notice:$n) isa bill_notice_owner;$n has bill_key {};fetch {{'id':$n.bill_key}};",
-                    self.invoice_match(invoice)?, q(&key)
-                )).await?;
-                if existing.len() == 1 {
-                    continue;
-                }
-                return Err(error);
+            if !self
+                .claim_refund_notice(invoice, &key, "sending", at)
+                .await?
+            {
+                continue;
             }
             let result = self
                 .runtime
@@ -265,5 +262,28 @@ impl Engine {
             self.write(format!("{} (invoice:$i,notice:$n) isa bill_notice_owner;$n has bill_key {},has bill_status 'sending';select $t,$n;update $n has bill_status {};fetch {{'id':$n.bill_key}};",self.invoice_match(invoice)?,q(&key),q(&status))).await?;
         }
         Ok(())
+    }
+
+    async fn claim_refund_notice(
+        &self,
+        invoice: &str,
+        key: &str,
+        status: &str,
+        at: i64,
+    ) -> Result<bool> {
+        let claim = self.write(format!("{} let $enabled=cfg_notice_enabled($i,'refund');$enabled==true;not {{$n isa bill_notice,has bill_key {};}};select $t,$i;distinct;insert $n isa bill_notice,has bill_key {},has bill_status {},has bill_updated {at};(invoice:$i,notice:$n) isa bill_notice_owner;fetch {{'id':$n.bill_key}};",self.invoice_match(invoice)?,q(key),q(key),q(status))).await;
+        if let Err(error) = claim {
+            // The Stripe webhook and the submitting request may both see the
+            // receipt as due. Only the transaction that owns the claim sends.
+            let existing = self.read(format!(
+                "{} (invoice:$i,notice:$n) isa bill_notice_owner;$n has bill_key {};fetch {{'id':$n.bill_key}};",
+                self.invoice_match(invoice)?, q(key)
+            )).await?;
+            if existing.len() == 1 {
+                return Ok(false);
+            }
+            return Err(error);
+        }
+        Ok(true)
     }
 }
