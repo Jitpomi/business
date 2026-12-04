@@ -3,9 +3,18 @@ use super::{
     connectors::{Connector, Invocation},
     model::{ActionSpec, Effect},
 };
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BillingStage(pub &'static str);
+
+impl std::fmt::Display for BillingStage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 pub struct Billing {
     pub state: Arc<crate::typedb::TypeDBState>,
     pub registry: Arc<crate::finance::TenantRegistry>,
@@ -74,7 +83,10 @@ impl Connector for Billing {
         let e = crate::billing::engine::Engine::new(
             self.state.clone(),
             &ctx.tenant,
-            self.registry.resolve(&ctx.tenant).await?,
+            self.registry
+                .resolve(&ctx.tenant)
+                .await
+                .context(BillingStage("billing_runtime_resolution_failed"))?,
         )?;
         match action {
             "tick" => e.tick().await,

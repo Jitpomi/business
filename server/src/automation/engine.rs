@@ -537,8 +537,15 @@ impl Engine {
                         run.last_error = None;
                         run.wake = now();
                     }
-                    _ => {
-                        run.last_error = Some("connector_action_failed".into());
+                    failure => {
+                        let code = match failure {
+                            Ok(Err(error)) => error
+                                .downcast_ref::<super::billing::BillingStage>()
+                                .map_or("connector_action_failed", |stage| stage.0),
+                            Err(_) => "connector_action_timed_out",
+                            Ok(Ok(_)) => unreachable!("Successful outcome already handled"),
+                        };
+                        run.last_error = Some(code.into());
                         run.status = self.failure_decision(&claimed, false).await?;
                         if run.status == "attention" {
                             run.wake = 0;

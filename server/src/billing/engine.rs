@@ -4,7 +4,7 @@ use crate::{
     finance::{opaque_id, InvoiceObservation, InvoiceRequest, TenantRuntime},
     typedb::TypeDBState,
 };
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -366,10 +366,22 @@ impl Engine {
         Ok(())
     }
     pub async fn tick(&self) -> Result<Value> {
-        self.refresh_commerce_plugins().await?;
-        let activated = self.activate_commerce_orders().await?;
-        let refunds = self.process_refunds().await?;
-        let scheduled = self.enqueue_due(crate::clock::unix_seconds()).await?;
+        use crate::automation::billing::BillingStage;
+        self.refresh_commerce_plugins()
+            .await
+            .context(BillingStage("billing_provider_attestation_failed"))?;
+        let activated = self
+            .activate_commerce_orders()
+            .await
+            .context(BillingStage("billing_order_activation_failed"))?;
+        let refunds = self
+            .process_refunds()
+            .await
+            .context(BillingStage("billing_refund_processing_failed"))?;
+        let scheduled = self
+            .enqueue_due(crate::clock::unix_seconds())
+            .await
+            .context(BillingStage("billing_invoice_queue_failed"))?;
         let rows=self.read(format!(r#"{} (merchant:$t,customer:$c) isa bill_account;(customer:$c,plan:$p) isa bill_plan_owner;(plan:$p,invoice:$i) isa bill_invoice_owner;not {{(invoice:$i,notice:$archive) isa bill_notice_owner;$archive has bill_status "imported-history";}};$i has bill_status "queued",has bill_updated $updated,has bill_key $id;select $i,$updated,$id;distinct;sort $updated,$id;limit 10;fetch {{"id":$i.bill_key}};"#,self.prefix())).await?;
         let mut issued = 0;
         let mut errors = 0;
