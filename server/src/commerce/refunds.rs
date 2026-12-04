@@ -172,7 +172,14 @@ impl Engine {
         } else {
             "match $r has cx_busy $busy;delete has $busy of $r;".into()
         };
-        let result = self.write(format!("{} let $valid=cx_refund_observation($r,{},{},{},{},{},{},{});$valid==true;select $t,$r;distinct;update $r has cx_refund_status {},has cx_external {},has cx_external_binding {};{release}fetch {{'id':$r.cx_id}};",self.refund_match(id),q(&v.request_id),q(&v.invoice_id),q(plugin),v.amount_minor,q(&v.currency),q(&v.external_id),q(next),q(next),q(&v.external_id),q(&format!("{}:{plugin}:{}",self.merchant,v.external_id)))).await;
+        let scope = self.refund_match(id);
+        let (journal_guard, journal_stages) = if v.state == RefundState::Succeeded {
+            self.refund_journal(&scope, id, v.amount_minor, &v.currency)
+                .await?
+        } else {
+            Default::default()
+        };
+        let result = self.write(format!("{} let $valid=cx_refund_observation($r,{},{},{},{},{},{},{});$valid==true;{journal_guard}select $t,$r;distinct;update $r has cx_refund_status {},has cx_external {},has cx_external_binding {};{release}{journal_stages}fetch {{'id':$r.cx_id}};",scope,q(&v.request_id),q(&v.invoice_id),q(plugin),v.amount_minor,q(&v.currency),q(&v.external_id),q(next),q(next),q(&v.external_id),q(&format!("{}:{plugin}:{}",self.merchant,v.external_id)))).await;
         if let Err(error) = result {
             // An identical observation may already be committed by another worker.
             // This read never authorizes a second provider submission.
