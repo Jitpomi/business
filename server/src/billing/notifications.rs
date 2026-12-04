@@ -4,17 +4,26 @@ use super::{
     engine::{number, string, Engine},
 };
 use anyhow::{ensure, Result};
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoticeSource {
+    Manual,
+    PaymentWebhook,
+    BillingCycle,
+}
+
 impl Engine {
     pub async fn notify_invoice(&self, id: &str) -> Result<usize> {
-        self.send_invoice_notice(id, false).await
+        self.send_invoice_notice(id, NoticeSource::Manual).await
     }
 
     /// Called after a verified provider observation is persisted by the webhook.
     pub(super) async fn notify_confirmed_receipt(&self, id: &str) -> Result<usize> {
-        self.send_invoice_notice(id, true).await
+        self.send_invoice_notice(id, NoticeSource::PaymentWebhook)
+            .await
     }
 
-    async fn send_invoice_notice(&self, id: &str, receipt_only: bool) -> Result<usize> {
+    async fn send_invoice_notice(&self, id: &str, source: NoticeSource) -> Result<usize> {
+        let receipt_only = source == NoticeSource::PaymentWebhook;
         if self.runtime.notification.is_none() {
             return Ok(0);
         }
@@ -51,7 +60,7 @@ impl Engine {
         }
         let recipient = string(row, "email")?;
         if let Err(error) = self.runtime.validate_delivery(recipient) {
-            if receipt_only && self.runtime.sandbox {
+            if source != NoticeSource::Manual && self.runtime.sandbox {
                 return Ok(0);
             }
             return Err(error);
@@ -151,7 +160,10 @@ impl Engine {
         for row in rows {
             let id = string(&row, "id")?;
             self.mark_attempt(id).await?;
-            match self.notify_invoice(id).await {
+            match self
+                .send_invoice_notice(id, NoticeSource::BillingCycle)
+                .await
+            {
                 Ok(count) => sent += count,
                 Err(_) => errors += 1,
             }
