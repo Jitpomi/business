@@ -87,3 +87,134 @@ mod tests {
         assert!(project_adjustments(&[row], "ch_test", "jpy").is_err());
     }
 }
+
+impl Providers {
+    pub(super) async fn reconciliation_activity(
+        &self,
+        from: i64,
+        until: i64,
+    ) -> Result<Vec<Value>> {
+        ensure!(!self.live, "Stripe test mode is required");
+        let transactions = self
+            .reconciliation_list(
+                "/balance_transactions",
+                &[
+                    ("created[gte]".into(), from.to_string()),
+                    ("created[lt]".into(), until.to_string()),
+                    ("expand[]".into(), "data.source".into()),
+                ],
+            )
+            .await?;
+        let mut rows = Vec::new();
+        for transaction in transactions {
+            let id = field(&transaction, "id")?;
+            let source = &transaction["source"];
+            let source_id = source.as_str().or_else(|| source["id"].as_str());
+            let amount = transaction["amount"]
+                .as_i64()
+                .ok_or_else(|| anyhow::anyhow!("Missing Stripe amount"))?;
+            let fee = transaction["fee"]
+                .as_i64()
+                .ok_or_else(|| anyhow::anyhow!("Missing Stripe fee"))?;
+            ensure!(
+                amount
+                    .checked_sub(fee)
+                    .is_some_and(|net| transaction["net"].as_i64() == Some(net)),
+                "Invalid Stripe net amount"
+            );
+            let currency = field(&transaction, "currency")?.to_ascii_uppercase();
+            let kind = match transaction["reporting_category"].as_str() {
+                Some("charge") => "payment",
+                Some("refund") => "refund",
+                Some("payout") => "payout",
+                Some("fee" | "network_cost") => "fee",
+                Some("payout_reversal") => "payout_reversal",
+                _ => "other",
+            };
+            ensure!(source["livemode"] != true, "Stripe returned live activity");
+            let reference =
+                if kind == "payment" {
+                    if let Some(intent) = source["payment_intent"].as_str() {
+                        safe_id(intent)?;
+                        let matches = self
+                            .reconciliation_list(
+                                "/invoice_payments",
+                                &[
+                                    ("payment[type]".into(), "payment_intent".into()),
+                                    ("payment[payment_intent]".into(), intent.into()),
+                                    ("status".into(), "paid".into()),
+                                ],
+                            )
+                            .await?;
+                        ensure!(
+                            matches.iter().all(|p| p["livemode"] == false
+                                && p["payment"]["payment_intent"] == intent),
+                            "Stripe invoice payment binding mismatch"
+                        );
+                        // One journal posting covers the full invoice. Don't guess a
+                        // match for shared or cross-currency payment allocations.
+                        match matches.as_slice() {
+                            [payment]
+                                if payment["amount_paid"] == amount
+                                    && payment["currency"] == transaction["currency"] =>
+                            {
+                                payment["invoice"].as_str()
+                            }
+                            _ => None,
+                        }
+                        .map(str::to_owned)
+                    } else {
+                        None
+                    }
+                } else {
+                    source_id.map(str::to_owned)
+                };
+            rows.push(
+                json!({"id":id,"kind":kind,"reference":reference,"stripe_source":source_id,
+                "currency":currency,"amount":amount,"created":transaction["created"]}),
+            );
+            if fee != 0 {
+                rows.push(json!({"id":id,"kind":"fee","reference":id,"stripe_source":source_id,
+                    "currency":currency,"amount":fee.checked_neg().ok_or_else(|| anyhow::anyhow!("Invalid Stripe fee"))?,
+                    "fee_component":true,"standalone_fee":kind == "fee"}));
+            }
+        }
+        Ok(rows)
+    }
+
+    async fn reconciliation_list(
+        &self,
+        path: &str,
+        filters: &[(String, String)],
+    ) -> Result<Vec<Value>> {
+        let mut rows = Vec::new();
+        let mut cursor = None::<String>;
+        for _ in 0..10 {
+            let mut query = filters.to_vec();
+            query.push(("limit".into(), "100".into()));
+            if let Some(id) = &cursor {
+                query.push(("starting_after".into(), id.clone()));
+            }
+            let page = self.stripe(Method::GET, path, "", &query).await?;
+            let data = page["data"]
+                .as_array()
+                .ok_or_else(|| anyhow::anyhow!("Invalid Stripe list"))?;
+            rows.extend(data.iter().cloned());
+            if page["has_more"] == false {
+                return Ok(rows);
+            }
+            ensure!(page["has_more"] == true, "Invalid Stripe pagination");
+            let next = field(
+                data.last()
+                    .ok_or_else(|| anyhow::anyhow!("Incomplete Stripe list"))?,
+                "id",
+            )?;
+            ensure!(cursor.as_deref() != Some(next), "Stripe pagination stalled");
+            cursor = Some(next.to_owned());
+        }
+        Err(
+            dog_core::DogError::bad_request("Too much Stripe activity. Choose a shorter period.")
+                .into_anyhow(),
+        )
+    }
+}

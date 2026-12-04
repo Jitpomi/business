@@ -20,6 +20,7 @@ pub fn action(data: &Value) -> Result<&str> {
                 | "journal_trial_balance"
                 | "journal_profit_and_loss"
                 | "journal_balance_sheet"
+                | "stripe_reconciliation"
         ),
         dog_core::DogError::bad_request("Unsupported financial plugin operation").into_anyhow()
     );

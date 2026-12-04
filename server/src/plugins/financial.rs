@@ -202,6 +202,13 @@ impl FinancialPlugin for BuiltinFinancial {
             .map(|invoice| Some(WebhookNotice::Invoice(invoice)))
             .map_err(|_| WebhookError::Unavailable)
     }
+    async fn reconciliation_activity(&self, from: i64, until: i64) -> Result<Vec<Value>> {
+        ensure!(
+            self.provider == Provider::Stripe && !self.transport.live,
+            "Reconciliation requires a Stripe test connection"
+        );
+        self.transport.reconciliation_activity(from, until).await
+    }
     fn brand(&self) -> Option<&'static str> {
         Some(match self.provider {
             Provider::Stripe => "stripe",

@@ -1,4 +1,5 @@
 //! Business-owned contracts. Plugins translate external protocols into these types.
+mod reconciliation;
 use anyhow::{bail, ensure, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -149,6 +150,10 @@ pub trait FinancialPlugin: Send + Sync {
         None
     }
     fn ready(&self) -> Result<()>;
+    async fn reconciliation_activity(&self, _from: i64, _until: i64) -> Result<Vec<Value>> {
+        bail!("Provider reconciliation is unavailable")
+    }
+
     async fn webhook(
         &self,
         _headers: &HashMap<String, String>,

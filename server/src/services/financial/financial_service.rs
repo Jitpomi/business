@@ -67,6 +67,10 @@ impl DogService<Value, BusinessParams> for FinancialService {
             )
             .await;
         }
+        if action == "stripe_reconciliation" {
+            let engine = self.access.owner_engine(ctx, &actor).await?;
+            return engine.stripe_reconciliation(&data).await;
+        }
         if action == "checkout_configuration" {
             let e = self.access.owner_engine(ctx, &actor).await?;
             return Ok(json!({"plugins":e.attest_checkout_plugins().await?}));
