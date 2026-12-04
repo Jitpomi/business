@@ -170,11 +170,11 @@ impl Providers {
                     source_id.map(str::to_owned)
                 };
             rows.push(
-                json!({"id":id,"kind":kind,"reference":reference,"stripe_source":source_id,
+                json!({"id":id,"kind":kind,"reference":reference,"provider_source":source_id,
                 "currency":currency,"amount":amount,"created":transaction["created"]}),
             );
             if fee != 0 {
-                rows.push(json!({"id":id,"kind":"fee","reference":id,"stripe_source":source_id,
+                rows.push(json!({"id":id,"kind":"fee","reference":id,"provider_source":source_id,
                     "currency":currency,"amount":fee.checked_neg().ok_or_else(|| anyhow::anyhow!("Invalid Stripe fee"))?,
                     "fee_component":true,"standalone_fee":kind == "fee"}));
             }

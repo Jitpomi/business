@@ -1,4 +1,4 @@
-//! Read-only comparison of Stripe test balance activity and journal clearing entries.
+//! Read-only comparison of test payment-provider activity and journal clearing entries.
 use crate::billing::{
     billing_schema::quoted,
     engine::{number, string, Engine},
@@ -9,10 +9,10 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 impl Engine {
-    pub(crate) async fn stripe_reconciliation(&self, data: &Value) -> Result<Value> {
+    pub(crate) async fn payment_reconciliation(&self, data: &Value) -> Result<Value> {
         ensure!(
             self.runtime.sandbox,
-            DogError::forbidden("Stripe reconciliation is available in the sandbox only")
+            DogError::forbidden("Payment reconciliation is available in the sandbox only")
                 .into_anyhow()
         );
         let (from, through) = (number(data, "from")?, number(data, "through")?);
@@ -20,19 +20,9 @@ impl Engine {
             (0..=i64::from(i32::MAX)).contains(&through)
                 && (0..=through).contains(&from)
                 && through - from < 93,
-            DogError::bad_request("Choose a Stripe reconciliation period of up to 93 days")
-                .into_anyhow()
+            DogError::bad_request("Choose a reconciliation period of up to 93 days").into_anyhow()
         );
-        let plugins = self.runtime.checkout_plugins();
-        let stripe: Vec<_> = plugins.iter().filter(|p| p["brand"] == "stripe").collect();
-        let [plugin] = stripe.as_slice() else {
-            return Err(DogError::conflict(
-                "This report requires exactly one Stripe sandbox connection",
-            )
-            .into_anyhow());
-        };
-        let plugin = string(plugin, "id")?;
-        let provider = self.runtime.financial(plugin)?;
+        let (plugin, provider, provider_name) = reconciliation_provider(&self.runtime)?;
         let scope = self.prefix();
         let invoices = format!(
             "{scope} (merchant:$t,customer:$c) isa bill_account;(customer:$c,plan:$p) isa bill_plan_owner;             (plan:$p,invoice:$i) isa bill_invoice_owner;$i has bill_provider {};",
@@ -56,7 +46,7 @@ impl Engine {
                         bindings
                             .insert((kind.to_owned(), reference.to_owned()), source)
                             .is_none(),
-                        "Ambiguous Stripe activity reference"
+                        "Ambiguous provider activity reference"
                     );
                 }
             }
@@ -67,7 +57,8 @@ impl Engine {
         )
         .await
         .map_err(|_| {
-            DogError::unavailable("Stripe took too long. Try a shorter period.").into_anyhow()
+            DogError::unavailable("The payment provider took too long. Try a shorter period.")
+                .into_anyhow()
         })??;
 
         let stored = self.read(format!(
@@ -78,24 +69,47 @@ impl Engine {
             .into_iter()
             .map(|row| Ok(serde_json::from_str(string(&row, "entry")?)?))
             .collect::<Result<Vec<Value>>>()?;
-        Ok(json!({"through":through,"rows":compare(activity, &journal, &bindings, from, through)?}))
+        let rows = compare(plugin, activity, &journal, &bindings, from, through)?;
+        Ok(json!({"through":through,"provider":provider_name,"rows":rows}))
     }
 }
 
+fn reconciliation_provider(
+    runtime: &super::TenantRuntime,
+) -> Result<(
+    &str,
+    std::sync::Arc<dyn super::FinancialPlugin>,
+    &'static str,
+)> {
+    let id = runtime.default_financial.as_deref().ok_or_else(|| {
+        DogError::conflict("Choose a default payment provider in Connections to run this report.")
+            .into_anyhow()
+    })?;
+    let provider = runtime.financial(id)?;
+    let name = provider.reconciliation_name().ok_or_else(|| {
+        DogError::conflict("Payment reconciliation is unavailable for your selected provider.")
+            .into_anyhow()
+    })?;
+    Ok((id, provider, name))
+}
+
 fn compare(
+    plugin: &str,
     activity: Vec<Value>,
     journal: &[Value],
     bindings: &HashMap<(String, String), String>,
     from: i64,
     through: i64,
 ) -> Result<Vec<Value>> {
+    let fee_prefix = format!("billing:{plugin}-fee:");
+    let payout_prefix = format!("billing:{plugin}-payout:");
     let bound_sources: HashSet<_> = bindings.values().map(String::as_str).collect();
     let mut postings = BTreeMap::new();
     for entry in journal {
         let source = string(entry, "source")?;
         if !bound_sources.contains(source)
-            && !source.starts_with("billing:stripe-fee:")
-            && !source.starts_with("billing:stripe-payout:")
+            && !source.starts_with(&fee_prefix)
+            && !source.starts_with(&payout_prefix)
         {
             continue;
         }
@@ -138,18 +152,18 @@ fn compare(
                 id.to_owned(),
                 row["fee_component"].as_bool().unwrap_or(false)
             )),
-            "Duplicate Stripe activity"
+            "Duplicate provider activity"
         );
         let reference = row["reference"].as_str();
         let key = match (kind, reference) {
             // These sources identify fee and payout clearing postings by
-            // Stripe ID. This report does not create the postings itself.
+            // provider transaction ID. This report does not create the postings itself.
             ("fee", _) if row["fee_component"] == true && row["standalone_fee"] == true => {
-                Some(format!("billing:stripe-fee:{id}:component"))
+                Some(format!("{fee_prefix}{id}:component"))
             }
-            ("fee", _) => Some(format!("billing:stripe-fee:{id}")),
-            ("payout", Some(reference)) => Some(format!("billing:stripe-payout:{reference}")),
-            ("payout_reversal", _) => Some(format!("billing:stripe-payout:reversal:{id}")),
+            ("fee", _) => Some(format!("{fee_prefix}{id}")),
+            ("payout", Some(reference)) => Some(format!("{payout_prefix}{reference}")),
+            ("payout_reversal", _) => Some(format!("{payout_prefix}reversal:{id}")),
             ("payment" | "refund", Some(reference)) => bindings
                 .get(&(kind.to_owned(), reference.to_owned()))
                 .cloned(),
@@ -161,7 +175,7 @@ fn compare(
             let status = if kind == "other" {
                 "other_activity"
             } else {
-                "unlinked_stripe_activity"
+                "unlinked_provider_activity"
             };
             output.push(result(&[row], "", None, status)?);
         }
@@ -181,7 +195,7 @@ fn compare(
             }
             continue;
         }
-        let amount = stripe_amount(&rows)?;
+        let amount = provider_amount(&rows)?;
         let status = match posting {
             None => "missing_journal",
             Some((code, _, _)) if code != currency => "currency_mismatch",
@@ -194,16 +208,16 @@ fn compare(
     for (source, (currency, day, amount)) in postings {
         if (from..=through).contains(&day) {
             output.push(
-                json!({"kind":"journal","stripe_ids":"","stripe_sources":"","currency":currency,
-                "stripe_minor":null,"journal_minor":amount.to_string(),"journal_source":source,
-                "journal_currency":currency,"status":"missing_stripe","journal_day":day}),
+                json!({"kind":"journal","provider_ids":"","provider_sources":"","currency":currency,
+                "provider_minor":null,"journal_minor":amount.to_string(),"journal_source":source,
+                "journal_currency":currency,"status":"missing_provider","journal_day":day}),
             );
         }
     }
     Ok(output)
 }
 
-fn stripe_amount(rows: &[Value]) -> Result<i128> {
+fn provider_amount(rows: &[Value]) -> Result<i128> {
     rows.iter().try_fold(0_i128, |sum, row| {
         Ok(sum + i128::from(number(row, "amount")?))
     })
@@ -221,10 +235,10 @@ fn result(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let amount = stripe_amount(rows)?;
+    let amount = provider_amount(rows)?;
     Ok(
-        json!({"kind":rows[0]["kind"],"stripe_ids":list("id"),"stripe_sources":list("stripe_source"),
-        "currency":rows[0]["currency"],"stripe_minor":amount.to_string(),
+        json!({"kind":rows[0]["kind"],"provider_ids":list("id"),"provider_sources":list("provider_source"),
+        "currency":rows[0]["currency"],"provider_minor":amount.to_string(),
         "journal_source":source,"journal_currency":posting.map(|p| p.0),
         "journal_day":posting.map(|p| p.1),"journal_minor":posting.map(|p| p.2.to_string()),"status":status}),
     )
@@ -233,6 +247,41 @@ fn result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconciliation_uses_the_configured_provider_without_fallback() -> Result<()> {
+        use crate::plugins::{
+            builtin_transport::{Provider, Providers},
+            BuiltinFinancial,
+        };
+        use std::sync::Arc;
+        let mut runtime = crate::finance::TenantRuntime::new("test".into(), true);
+        for (id, provider) in [
+            ("card-processor", Provider::Stripe),
+            ("bank", Provider::Mercury),
+        ] {
+            runtime.register(
+                id,
+                Arc::new(BuiltinFinancial {
+                    provider,
+                    transport: Providers::connected(false, None, None, None, None)?,
+                    webhook_secret: None,
+                }),
+            )?;
+        }
+        assert!(reconciliation_provider(&runtime).is_err());
+        runtime.default_financial = Some("bank".into());
+        let error = reconciliation_provider(&runtime)
+            .err()
+            .expect("Mercury is not supported");
+        assert!(error
+            .to_string()
+            .contains("unavailable for your selected provider"));
+        runtime.default_financial = Some("card-processor".into());
+        let (id, _, name) = reconciliation_provider(&runtime)?;
+        assert_eq!((id, name), ("card-processor", "Stripe"));
+        Ok(())
+    }
 
     #[test]
     fn matches_signed_clearing_by_reference_and_keeps_exceptions() {
@@ -256,6 +305,7 @@ mod tests {
             ),
         ]);
         let rows = compare(
+            "stripe",
             vec![
                 tx("txn_charge", "payment", "in_test", 100),
                 tx("txn_refund", "refund", "re_test", -50),
@@ -279,20 +329,20 @@ mod tests {
         )
         .unwrap();
         let status = |id: &str| {
-            rows.iter().find(|row| row["stripe_ids"] == id).unwrap()["status"]
+            rows.iter().find(|row| row["provider_ids"] == id).unwrap()["status"]
                 .as_str()
                 .unwrap()
         };
-        assert!(rows.iter().any(|row| row["stripe_ids"] == "txn_charge"
+        assert!(rows.iter().any(|row| row["provider_ids"] == "txn_charge"
             && row["kind"] == "payment"
             && row["status"] == "matched"));
-        assert!(rows.iter().any(|row| row["stripe_ids"] == "txn_charge"
+        assert!(rows.iter().any(|row| row["provider_ids"] == "txn_charge"
             && row["kind"] == "fee"
             && row["status"] == "missing_journal"));
         assert_eq!(status("txn_refund"), "matched");
         assert_eq!(status("txn_payout"), "amount_mismatch");
-        assert_eq!(status("txn_foreign"), "unlinked_stripe_activity");
-        assert!(rows.iter().any(|row| row["status"] == "missing_stripe"
+        assert_eq!(status("txn_foreign"), "unlinked_provider_activity");
+        assert!(rows.iter().any(|row| row["status"] == "missing_provider"
             && row["journal_source"] == "billing:payment:missing"));
     }
 }

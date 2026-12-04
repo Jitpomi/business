@@ -150,6 +150,9 @@ pub trait FinancialPlugin: Send + Sync {
         None
     }
     fn ready(&self) -> Result<()>;
+    fn reconciliation_name(&self) -> Option<&'static str> {
+        None
+    }
     async fn reconciliation_activity(&self, _from: i64, _until: i64) -> Result<Vec<Value>> {
         bail!("Provider reconciliation is unavailable")
     }
