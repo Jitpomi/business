@@ -10,12 +10,35 @@ impl PluginAuthentication {
     pub(crate) async fn checkout_availability(&self, input: &Value) -> Result<Value> {
         let merchant =
             crate::billing::billing_schema::id(input["merchant_id"].as_str().unwrap_or(""))?;
-        let now = crate::clock::native_utc();
-        let rows = storage::read(&self.state, &format!(
-            "match $t isa tenant,has tenant_id {};let $open=cx_shop_open($t,{now});$open==true;fetch {{'open':$open}};",
-            q(&merchant)
-        )).await?;
-        Ok(serde_json::json!({"open": !rows.is_empty()}))
+        let availability = || {
+            let now = crate::clock::native_utc();
+            format!(
+                "match $t isa tenant,has tenant_id {},has status 'active';\
+                 (merchant:$t,pricing:$pricing) isa commerce_pricing_owner;\
+                 $pricing has cx_public true,has cx_enabled true;\
+                 let $open=cx_shop_open($t,{now});select $open;distinct;fetch {{'open':$open}};",
+                q(&merchant)
+            )
+        };
+        let rows = storage::read(&self.state, &availability()).await?;
+        let Some(row) = rows.first() else {
+            return Ok(serde_json::json!({"open": false}));
+        };
+        if row["open"] == true {
+            return Ok(serde_json::json!({"open": true}));
+        }
+
+        // Public sandbox checkout must work while scheduled billing is paused.
+        let runtime = self.financial.resolve(&merchant).await?;
+        if !runtime.sandbox {
+            return Ok(serde_json::json!({"open": false}));
+        }
+        crate::billing::engine::Engine::new(self.state.clone(), &merchant, runtime)?
+            .refresh_commerce_plugins()
+            .await?;
+
+        let rows = storage::read(&self.state, &availability()).await?;
+        Ok(serde_json::json!({"open": rows.first().is_some_and(|row| row["open"] == true)}))
     }
 
     pub(crate) async fn checkout_enrolment(&self, input: &Value) -> Result<Value> {
